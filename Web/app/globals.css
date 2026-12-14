@@ -2065,9 +2065,23 @@ body {
 .home-empty-preview a { display: inline-flex; align-items: center; gap: 5px; width: fit-content; margin-top: 4px; color: var(--blue); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 
 .todo-utility-tray { margin-bottom: 24px; padding: 12px 13px 0; border: 1px solid var(--border); border-radius: var(--radius-medium); background: var(--surface-elevated); box-shadow: none; }
-.todo-utility-tray .list-toolbar { grid-template-columns: minmax(220px, 1fr) auto auto; margin-bottom: 0; padding: 0 0 10px; border-bottom: 0; }
+.todo-utility-tray .list-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 0; padding: 0 0 12px; border-bottom: 0; }
+.todo-utility-tray .toolbar-controls { min-width: 0; justify-content: flex-start; }
+.list-toolbar-actions { display: flex; gap: 8px; margin-left: auto; }
+.workspace-search {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms ease, opacity 180ms ease;
+}
+.workspace-search[data-expanded="true"] { grid-template-rows: 1fr; opacity: 1; }
+.workspace-search-inner { min-height: 0; overflow: hidden; }
+.workspace-search .search-control { margin-bottom: 12px; }
+.workspace-search .search-symbol, .workspace-search .clear-search { flex-shrink: 0; }
 .todo-utility-tray .search-control { background: var(--surface); }
-.reset-list-button { align-self: end; width: 44px; min-height: 44px; padding: 7px 11px; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface-muted); color: var(--ink); font-family: var(--font-ui); font-size: 11px; font-weight: 600; }
+.todo-utility-tray .search-control:focus-within { border-color: var(--blue); }
+.toggle-search-button, .reset-list-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface-muted); color: var(--ink); }
+.toggle-search-button:hover, .toggle-search-button[aria-expanded="true"],
 .reset-list-button:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
 .reset-list-button:disabled { cursor: default; opacity: .45; }
 .todo-row-overdue { border: 0; padding: 18px 20px; background: var(--red); color: var(--on-action); }
@@ -2187,9 +2201,6 @@ body {
 .detail-action-row .primary-button:hover, .onboarding-card .primary-button:hover { background: color-mix(in srgb, var(--brand-tertiary) 86%, var(--action-primary)); }
 
 @media (max-width: 780px) {
-  .todo-utility-tray .list-toolbar { grid-template-columns: 1fr; }
-  .todo-utility-tray .toolbar-controls { justify-content: stretch; }
-  .todo-utility-tray .reset-list-button { width: fit-content; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

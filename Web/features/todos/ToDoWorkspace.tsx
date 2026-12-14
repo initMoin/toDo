@@ -2,7 +2,7 @@
 
 import Link from "@/components/Link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "@/components/Icon";
 import { BrandText } from "@/components/BrandText";
 import { spokenBrandLabel } from "@/lib/spokenBrand";
@@ -303,6 +303,9 @@ function ReadyWorkspace({
   const { user } = useAuth();
   const router = useRouter();
   const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const todos = useMemo(
     () =>
       snapshot.todos
@@ -333,6 +336,22 @@ function ReadyWorkspace({
     const query = params.toString();
     window.history.replaceState({}, "", query ? `${window.location.pathname}?${query}` : window.location.pathname);
   }, [filter, sort]);
+
+  useEffect(() => {
+    if (isSearchOpen) searchInputRef.current?.focus({ preventScroll: true });
+  }, [isSearchOpen]);
+
+  function closeSearch() {
+    searchButtonRef.current?.focus({ preventScroll: true });
+    setIsSearchOpen(false);
+    onSearch("");
+  }
+
+  function handleSearchEscape(event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeSearch();
+  }
 
   return (
     <section className="workspace-shell" aria-labelledby="workspace-title">
@@ -377,70 +396,100 @@ function ReadyWorkspace({
 
       <section className="todo-utility-tray" aria-labelledby="todo-tools-title">
         <h2 id="todo-tools-title" className="sr-only"><BrandText>toDō list tools</BrandText></h2>
-        <div className="list-toolbar" role="search">
-        <label className="search-control">
-          <span className="sr-only">Search to-dos, notes, tags, and NanoDos</span>
-          <span className="search-symbol" aria-hidden="true"><Icon name="search" /></span>
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => onSearch(event.target.value)}
-            placeholder="Search toDōs, notes, tags, NanoDos"
-          />
-          {search ? (
+        <div className="list-toolbar">
+          <div className="toolbar-controls">
+            <label>
+              <span className="toolbar-label"><Icon name="filter" size={14} /> Filter</span>
+              <select value={filter} onChange={(event) => onFilter(event.target.value as Filter)}>
+                <option value="all">All active</option>
+                <option value="due">Due soon</option>
+                <option value="time-sensitive">Time-sensitive</option>
+                <option value="collab">Collabs</option>
+              </select>
+            </label>
+            <label>
+              <span className="toolbar-label"><Icon name="task-list" size={14} /> Order</span>
+              <select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
+                <option value="position" aria-label={spokenBrandLabel("toDō order")}>toDō order</option>
+                <option value="due">Due date</option>
+                <option value="newest">Newest first</option>
+              </select>
+            </label>
+            <label>
+              <span className="toolbar-label"><Icon name="group" size={14} /> Group</span>
+              <select value={group} onChange={(event) => onGroup(event.target.value as Group)}>
+                <option value="none">No groups</option>
+                <option value="due">Due date</option>
+                <option value="collab">Collab</option>
+              </select>
+            </label>
+          </div>
+          <div className="list-toolbar-actions">
             <button
-              className="clear-search"
+              ref={searchButtonRef}
+              className="toggle-search-button"
               type="button"
-              onClick={() => onSearch("")}
-              aria-label="Clear search"
+              aria-label={isSearchOpen ? "Hide search" : "Search to-dos"}
+              title={isSearchOpen ? "Hide search" : "Search toDōs"}
+              aria-expanded={isSearchOpen}
+              aria-controls="workspace-search"
+              onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
             >
-              <Icon name="close" />
+              <Icon name={isSearchOpen ? "close" : "search"} />
             </button>
-          ) : null}
-        </label>
-
-        <div className="toolbar-controls">
-          <label>
-            <span className="toolbar-label"><Icon name="filter" size={14} /> Filter</span>
-            <select value={filter} onChange={(event) => onFilter(event.target.value as Filter)}>
-              <option value="all">All active</option>
-              <option value="due">Due soon</option>
-              <option value="time-sensitive">Time-sensitive</option>
-              <option value="collab">Collabs</option>
-            </select>
-          </label>
-          <label>
-            <span className="toolbar-label"><Icon name="task-list" size={14} /> Order</span>
-            <select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
-              <option value="position" aria-label={spokenBrandLabel("toDō order")}>toDō order</option>
-              <option value="due">Due date</option>
-              <option value="newest">Newest first</option>
-            </select>
-          </label>
-          <label>
-            <span className="toolbar-label"><Icon name="group" size={14} /> Group</span>
-            <select value={group} onChange={(event) => onGroup(event.target.value as Group)}>
-              <option value="none">No groups</option>
-              <option value="due">Due date</option>
-              <option value="collab">Collab</option>
-            </select>
-          </label>
+            <button
+              className="reset-list-button"
+              type="button"
+              onClick={() => {
+                onSearch("");
+                onFilter("all");
+                onSort("position");
+                onGroup("none");
+              }}
+              disabled={!search && filter === "all" && sort === "position" && group === "none"}
+              aria-label="Reset list view"
+              title="Reset list view"
+            >
+              <Icon name="reset" />
+            </button>
+          </div>
         </div>
-          <button
-            className="reset-list-button"
-            type="button"
-            onClick={() => {
-              onSearch("");
-              onFilter("all");
-              onSort("position");
-              onGroup("none");
-            }}
-            disabled={!search && filter === "all" && sort === "position" && group === "none"}
-            aria-label="Reset list view"
-            title="Reset list view"
-          >
-            <Icon name="reset" />
-          </button>
+        <div
+          id="workspace-search"
+          className="workspace-search"
+          role="search"
+          data-expanded={isSearchOpen}
+          inert={!isSearchOpen}
+          aria-hidden={!isSearchOpen}
+        >
+          <div className="workspace-search-inner">
+            <div className="search-control">
+              <span className="search-symbol" aria-hidden="true"><Icon name="search" /></span>
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={search}
+                onChange={(event) => onSearch(event.target.value)}
+                onKeyDown={handleSearchEscape}
+                aria-label="Search to-dos, notes, tags, and NanoDos"
+                placeholder="Search toDōs, notes, tags, NanoDos"
+              />
+              {search ? (
+                <button
+                  className="clear-search"
+                  type="button"
+                  onKeyDown={handleSearchEscape}
+                  onClick={() => {
+                    onSearch("");
+                    searchInputRef.current?.focus({ preventScroll: true });
+                  }}
+                  aria-label="Clear search"
+                >
+                  <Icon name="close" />
+                </button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </section>
 

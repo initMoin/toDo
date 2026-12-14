@@ -97,9 +97,61 @@ test("authored brand labels have a spoken reading without changing visible brand
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(capture).toBeFocused();
   await page.goto("/todos");
+  await page.getByRole("button", { name: "Search to-dos", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "Search to-dos, notes, tags, and NanoDos", exact: true });
   await expect(search).toBeVisible();
   await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
+});
+
+test("to-do search expands and collapses, restores focus, and clears a hidden query", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/todos");
+  const openSearch = page.getByRole("button", { name: "Search to-dos", exact: true });
+  const hideSearch = page.getByRole("button", { name: "Hide search", exact: true });
+  const panel = page.locator("#workspace-search");
+  const field = page.getByRole("searchbox");
+  await expect(openSearch).toHaveAttribute("aria-expanded", "false");
+  await expect(field).toHaveCount(0);
+  expect(await panel.evaluate((element) => element.getBoundingClientRect().height)).toBe(0);
+  await panel.evaluate((element) => {
+    element.dataset.expansionTransitions = "0";
+    element.addEventListener("transitionend", (event) => {
+      if (event instanceof TransitionEvent && event.propertyName === "grid-template-rows") {
+        element.dataset.expansionTransitions = String(Number(element.dataset.expansionTransitions) + 1);
+      }
+    });
+  });
+
+  await openSearch.press("Enter");
+  await expect(hideSearch).toHaveAttribute("aria-expanded", "true");
+  await expect(field).toBeFocused();
+  await expect(panel).toHaveAttribute("data-expansion-transitions", "1");
+  await field.fill("no matching synthetic item");
+  await expect(page.getByRole("heading", { name: /No toDōs match/ })).toBeVisible();
+  await field.press("Escape");
+  await expect(openSearch).toBeFocused();
+  await expect(field).toHaveCount(0);
+  await expect(panel).toHaveAttribute("data-expansion-transitions", "2");
+  await expect(page.getByText(task, { exact: true })).toBeVisible();
+
+  await openSearch.click();
+  await expect(field).toHaveValue("");
+  await hideSearch.click();
+  await expect(openSearch).toBeFocused();
+  await expect(field).toHaveCount(0);
+});
+
+test("to-do search stays within the narrow layout with reduced motion", async ({ page }) => {
+  await fixture(page);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/todos");
+  await page.getByRole("button", { name: "Search to-dos", exact: true }).click();
+  await expect(page.getByRole("searchbox")).toBeFocused();
+  await noPageOverflow(page);
+  await page.getByRole("button", { name: "Hide search", exact: true }).click();
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+  await expect.poll(() => page.locator("#workspace-search").evaluate(element => element.getBoundingClientRect().height)).toBe(0);
 });
 
 test("Home links open Settings, Stats, and all to-dos and preserve browser history", async ({ page }) => {
