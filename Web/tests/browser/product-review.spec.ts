@@ -103,14 +103,19 @@ test("authored brand labels have a spoken reading without changing visible brand
   await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
 });
 
-test("to-do search expands and collapses, restores focus, and clears a hidden query", async ({ page }) => {
+test("the complete to-do search panel expands and collapses, restores focus, and clears a hidden query", async ({ page }) => {
   await fixture(page);
   await page.goto("/todos");
   const openSearch = page.getByRole("button", { name: "Search to-dos", exact: true });
   const hideSearch = page.getByRole("button", { name: "Hide search", exact: true });
   const panel = page.locator("#workspace-search");
+  const tools = panel.getByRole("search");
   const field = page.getByRole("searchbox");
+  const group = tools.getByRole("combobox", { name: "Group", exact: true });
   await expect(openSearch).toHaveAttribute("aria-expanded", "false");
+  await expect(tools).toHaveCount(0);
+  await expect(page.getByRole("combobox")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reset list view", exact: true })).toHaveCount(0);
   await expect(field).toHaveCount(0);
   expect(await panel.evaluate((element) => element.getBoundingClientRect().height)).toBe(0);
   await panel.evaluate((element) => {
@@ -126,16 +131,26 @@ test("to-do search expands and collapses, restores focus, and clears a hidden qu
   await expect(hideSearch).toHaveAttribute("aria-expanded", "true");
   await expect(field).toBeFocused();
   await expect(panel).toHaveAttribute("data-expansion-transitions", "1");
+  await expect(tools.getByRole("combobox", { name: "Filter", exact: true })).toBeVisible();
+  await expect(tools.getByRole("combobox", { name: "Order", exact: true })).toBeVisible();
+  await expect(group).toBeVisible();
+  await expect(tools.getByRole("button", { name: "Reset list view", exact: true })).toBeVisible();
+  await group.selectOption("due");
   await field.fill("no matching synthetic item");
   await expect(page.getByRole("heading", { name: /No toDōs match/ })).toBeVisible();
   await field.press("Escape");
   await expect(openSearch).toBeFocused();
   await expect(field).toHaveCount(0);
+  await expect(tools).toHaveCount(0);
   await expect(panel).toHaveAttribute("data-expansion-transitions", "2");
+  expect(await panel.evaluate((element) => element.getBoundingClientRect().height)).toBe(0);
   await expect(page.getByText(task, { exact: true })).toBeVisible();
 
   await openSearch.click();
   await expect(field).toHaveValue("");
+  await expect(group).toHaveValue("due");
+  await tools.getByRole("button", { name: "Reset list view", exact: true }).click();
+  await expect(group).toHaveValue("none");
   await hideSearch.click();
   await expect(openSearch).toBeFocused();
   await expect(field).toHaveCount(0);

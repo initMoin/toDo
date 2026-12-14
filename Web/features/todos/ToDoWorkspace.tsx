@@ -347,7 +347,7 @@ function ReadyWorkspace({
     onSearch("");
   }
 
-  function handleSearchEscape(event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) {
+  function handleSearchEscape(event: KeyboardEvent<HTMLElement>) {
     if (event.key !== "Escape") return;
     event.preventDefault();
     closeSearch();
@@ -358,6 +358,18 @@ function ReadyWorkspace({
       <div className="workspace-intro">
         <h1 className="sr-only" id="workspace-title"><BrandText>Active toDōs</BrandText></h1>
         <div className="workspace-intro-actions">
+          <button
+            ref={searchButtonRef}
+            className="toggle-search-button"
+            type="button"
+            aria-label={isSearchOpen ? "Hide search" : "Search to-dos"}
+            title={isSearchOpen ? "Hide search" : "Search toDōs"}
+            aria-expanded={isSearchOpen}
+            aria-controls="workspace-search"
+            onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
+          >
+            <Icon name={isSearchOpen ? "close" : "search"} />
+          </button>
           <button className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} disabled={readOnly} aria-label={spokenBrandLabel("Add a new toDō")} title={readOnly ? "Read-only Web access" : "Add a new toDō"}>
             <Icon name="plus" size={25} strokeWidth={2.2} />
           </button>
@@ -394,75 +406,61 @@ function ReadyWorkspace({
         </div>
       ) : null}
 
-      <section className="todo-utility-tray" aria-labelledby="todo-tools-title">
-        <h2 id="todo-tools-title" className="sr-only"><BrandText>toDō list tools</BrandText></h2>
-        <div className="list-toolbar">
-          <div className="toolbar-controls">
-            <label>
-              <span className="toolbar-label"><Icon name="filter" size={14} /> Filter</span>
-              <select value={filter} onChange={(event) => onFilter(event.target.value as Filter)}>
-                <option value="all">All active</option>
-                <option value="due">Due soon</option>
-                <option value="time-sensitive">Time-sensitive</option>
-                <option value="collab">Collabs</option>
-              </select>
-            </label>
-            <label>
-              <span className="toolbar-label"><Icon name="task-list" size={14} /> Order</span>
-              <select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
-                <option value="position" aria-label={spokenBrandLabel("toDō order")}>toDō order</option>
-                <option value="due">Due date</option>
-                <option value="newest">Newest first</option>
-              </select>
-            </label>
-            <label>
-              <span className="toolbar-label"><Icon name="group" size={14} /> Group</span>
-              <select value={group} onChange={(event) => onGroup(event.target.value as Group)}>
-                <option value="none">No groups</option>
-                <option value="due">Due date</option>
-                <option value="collab">Collab</option>
-              </select>
-            </label>
-          </div>
-          <div className="list-toolbar-actions">
-            <button
-              ref={searchButtonRef}
-              className="toggle-search-button"
-              type="button"
-              aria-label={isSearchOpen ? "Hide search" : "Search to-dos"}
-              title={isSearchOpen ? "Hide search" : "Search toDōs"}
-              aria-expanded={isSearchOpen}
-              aria-controls="workspace-search"
-              onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
-            >
-              <Icon name={isSearchOpen ? "close" : "search"} />
-            </button>
-            <button
-              className="reset-list-button"
-              type="button"
-              onClick={() => {
-                onSearch("");
-                onFilter("all");
-                onSort("position");
-                onGroup("none");
-              }}
-              disabled={!search && filter === "all" && sort === "position" && group === "none"}
-              aria-label="Reset list view"
-              title="Reset list view"
-            >
-              <Icon name="reset" />
-            </button>
-          </div>
-        </div>
-        <div
-          id="workspace-search"
-          className="workspace-search"
-          role="search"
-          data-expanded={isSearchOpen}
-          inert={!isSearchOpen}
-          aria-hidden={!isSearchOpen}
-        >
-          <div className="workspace-search-inner">
+      <div
+        id="workspace-search"
+        className="workspace-search"
+        data-expanded={isSearchOpen}
+        inert={!isSearchOpen}
+        aria-hidden={!isSearchOpen}
+      >
+        <div className="workspace-search-inner">
+          <section className="todo-utility-tray" role="search" aria-labelledby="todo-tools-title">
+            <h2 id="todo-tools-title" className="sr-only"><BrandText>toDō list tools</BrandText></h2>
+            <div className="list-toolbar">
+              <div className="toolbar-controls">
+                <label>
+                  <span className="toolbar-label"><Icon name="filter" size={14} /> Filter</span>
+                  <select value={filter} onChange={(event) => onFilter(event.target.value as Filter)} onKeyDown={handleSearchEscape}>
+                    <option value="all">All active</option>
+                    <option value="due">Due soon</option>
+                    <option value="time-sensitive">Time-sensitive</option>
+                    <option value="collab">Collabs</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="toolbar-label"><Icon name="task-list" size={14} /> Order</span>
+                  <select value={sort} onChange={(event) => onSort(event.target.value as Sort)} onKeyDown={handleSearchEscape}>
+                    <option value="position" aria-label={spokenBrandLabel("toDō order")}>toDō order</option>
+                    <option value="due">Due date</option>
+                    <option value="newest">Newest first</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="toolbar-label"><Icon name="group" size={14} /> Group</span>
+                  <select value={group} onChange={(event) => onGroup(event.target.value as Group)} onKeyDown={handleSearchEscape}>
+                    <option value="none">No groups</option>
+                    <option value="due">Due date</option>
+                    <option value="collab">Collab</option>
+                  </select>
+                </label>
+              </div>
+              <button
+                className="reset-list-button"
+                type="button"
+                onKeyDown={handleSearchEscape}
+                onClick={() => {
+                  onSearch("");
+                  onFilter("all");
+                  onSort("position");
+                  onGroup("none");
+                }}
+                disabled={!search && filter === "all" && sort === "position" && group === "none"}
+                aria-label="Reset list view"
+                title="Reset list view"
+              >
+                <Icon name="reset" />
+              </button>
+            </div>
             <div className="search-control">
               <span className="search-symbol" aria-hidden="true"><Icon name="search" /></span>
               <input
@@ -489,9 +487,9 @@ function ReadyWorkspace({
                 </button>
               ) : null}
             </div>
-          </div>
+          </section>
         </div>
-      </section>
+      </div>
 
       {visibleTodos.length === 0 ? (
         <EmptyToDoState

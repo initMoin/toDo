@@ -2065,9 +2065,9 @@ body {
 .home-empty-preview a { display: inline-flex; align-items: center; gap: 5px; width: fit-content; margin-top: 4px; color: var(--blue); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 
 .todo-utility-tray { margin-bottom: 24px; padding: 12px 13px 0; border: 1px solid var(--border); border-radius: var(--radius-medium); background: var(--surface-elevated); box-shadow: none; }
-.todo-utility-tray .list-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 0; padding: 0 0 12px; border-bottom: 0; }
+.todo-utility-tray .list-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 0; padding: 0 0 12px; border-bottom: 0; }
 .todo-utility-tray .toolbar-controls { min-width: 0; justify-content: flex-start; }
-.list-toolbar-actions { display: flex; gap: 8px; margin-left: auto; }
+.todo-utility-tray .reset-list-button { margin-inline-start: auto; }
 .workspace-search {
   display: grid;
   grid-template-rows: 0fr;
