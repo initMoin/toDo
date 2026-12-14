@@ -15,7 +15,7 @@ const accountID = "b1111111-1111-4111-8111-111111111111";
 const taskID = "d1111111-1111-4111-8111-111111111111";
 const task = "moin.shift() long readable task — ".repeat(8);
 
-async function fixture(page: Page, mode: "full" | "paused" | "error" | "signedOut" = "full") {
+async function fixture(page: Page, mode: "full" | "paused" | "error" | "signedOut" = "full", dueAt = "2032-02-29T15:15:00Z") {
   const now = Math.floor(Date.now() / 1000);
   const factor = { id: "f1111111-1111-4111-8111-111111111111", factor_type: "totp", status: "verified", created_at: "2026-01-01T00:00:00Z" };
   const user = { id: accountID, aud: "authenticated", role: "authenticated", email: "fixture@example.test", email_confirmed_at: "2026-01-01T00:00:00Z", factors: [factor], app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, identities: [], created_at: "2026-01-01T00:00:00Z" };
@@ -42,7 +42,7 @@ async function fixture(page: Page, mode: "full" | "paused" | "error" | "signedOu
     }
     if (url.pathname === "/rest/v1/current_account_entitlements") return mode === "error" ? json({ message: "Synthetic unavailable" }, 503) : json([{ account_id: accountID, entitlement_key: "todo_plus", status: mode === "paused" ? "expired" : "active", access_mode: mode === "paused" ? "read_only" : "full", expires_at: null, web_read_only_until: mode === "paused" ? "2020-01-01T00:00:00Z" : null }]);
     if (url.pathname.startsWith("/rest/v1/")) reads.push(url.pathname);
-    if (url.pathname === "/rest/v1/todos") return json([{ id: taskID, user_id: accountID, task, notes: "moin.shift() readable notes ".repeat(10), is_done: false, lifecycle_state: "active", due_at: "2032-02-29T15:15:00Z", due_time_zone: "America/Chicago", is_recurring: true, recurrence_unit: "months", recurrence_interval: 1, recurrence_mode: "finite", recurrence_count: 3, recurrence_anchor_at: "2032-02-29T15:15:00Z", reminder_intent: "due", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }]);
+    if (url.pathname === "/rest/v1/todos") return json([{ id: taskID, user_id: accountID, task, notes: "moin.shift() readable notes ".repeat(10), is_done: false, lifecycle_state: "active", due_at: dueAt, due_time_zone: "America/Chicago", is_recurring: true, recurrence_unit: "months", recurrence_interval: 1, recurrence_mode: "finite", recurrence_count: 3, recurrence_anchor_at: dueAt, reminder_intent: "due", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }]);
     if (url.pathname === "/rest/v1/rpc/current_collaboration_access") return json({ accepted_outgoing_count: 0, outgoing_invitation_limit: null, has_unlimited_collaboration: true, can_send_invitation: true });
     if (url.pathname === "/rest/v1/notification_preferences") return json(null);
     return json([]);
@@ -77,6 +77,28 @@ async function textContrast(control: Locator) {
     return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
   });
 }
+
+test("Classic uses the Apple action palette and typography while respecting an explicit appearance", async ({ page }) => {
+  await fixture(page, "full", "2026-01-02T15:15:00Z");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  await expect(page.locator(".home-new-button")).toHaveCSS("background-color", "rgb(233, 167, 0)");
+  await expect(page.locator(".home-see-all-button")).toHaveCSS("background-color", "rgb(0, 108, 231)");
+  await expect(page.locator(".home-stats-button")).toHaveCSS("background-color", "rgb(98, 196, 0)");
+  await expect(page.locator(".home-new-button")).toHaveCSS("font-family", /Cal Sans UI/);
+  await expect(page.locator(".home-new-button")).toHaveCSS("font-weight", "600");
+  await page.evaluate(() => { document.documentElement.dataset.todoAppearance = "dark"; });
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(17, 19, 22)");
+  await expect(page.locator(".home-see-all-button")).toHaveCSS("background-color", "rgb(103, 169, 255)");
+  await page.getByRole("link", { name: /^See all to-dos/ }).click();
+  await expect(page.locator(".site-header-todos .wordmark-name")).toHaveText("toDō");
+  const overdue = page.locator(".todo-row-overdue");
+  const overdueLabel = overdue.getByText("Overdue", { exact: true });
+  await expect(overdueLabel).toBeVisible();
+  expect(await textContrast(overdue)).toBeGreaterThanOrEqual(4.5);
+  expect(await textContrast(overdueLabel)).toBeGreaterThanOrEqual(4.5);
+  expect(await textContrast(page.locator(".sync-status"))).toBeGreaterThanOrEqual(4.5);
+});
 
 test("authored brand labels have a spoken reading without changing visible branding or user text", async ({ page }) => {
   await fixture(page);
@@ -294,12 +316,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
   });
 
-  test(`yellow and green task actions remain legible across themes in ${colorScheme} appearance`, async ({ page }) => {
+  test(`task actions and toolbar icons remain legible across themes in ${colorScheme} appearance`, async ({ page }) => {
     await fixture(page);
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     for (const [path, selectors] of [
-      ["/", [".home-new-button", ".home-stats-button"]],
-      ["/todos", [".workspace-new-button"]],
+      ["/", [".home-new-button", ".home-see-all-button", ".home-stats-button", ".header-settings-link"]],
+      ["/todos", [".workspace-new-button", ".toggle-search-button", ".header-home-link"]],
       [`/todos/${taskID}`, [".detail-action-row .primary-button"]],
     ] as const) {
       await page.goto(path);

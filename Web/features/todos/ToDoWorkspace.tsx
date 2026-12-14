@@ -368,10 +368,10 @@ function ReadyWorkspace({
             aria-controls="workspace-search"
             onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
           >
-            <Icon name={isSearchOpen ? "close" : "search"} />
+            <Icon name={isSearchOpen ? "close" : "search"} strokeWidth={2.4} />
           </button>
           <button className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} disabled={readOnly} aria-label={spokenBrandLabel("Add a new toDō")} title={readOnly ? "Read-only Web access" : "Add a new toDō"}>
-            <Icon name="plus" size={25} strokeWidth={2.2} />
+            <Icon name="plus" size={25} strokeWidth={3} />
           </button>
         </div>
       </div>
@@ -538,8 +538,11 @@ function ToDoRow({
   onComplete: () => void;
   readOnly: boolean;
 }) {
+  const overdue = isOverdue(todo);
+  const timeSensitive = isTodoTimeSensitive(todo);
+
   return (
-    <div className={`todo-row${isOverdue(todo) ? " todo-row-overdue" : ""}`}>
+    <div className={`todo-row${overdue ? " todo-row-overdue" : ""}${timeSensitive ? " todo-row-time-sensitive" : ""}`}>
       <button
         className="todo-complete-button"
         type="button"
@@ -557,12 +560,12 @@ function ToDoRow({
           {todo.tags.length > 1 ? <span className="tag-count">+{todo.tags.length - 1}</span> : null}
         </span>
         <span className="todo-meta">
-          {isOverdue(todo) ? <span className="meta-chip meta-chip-overdue"><Icon name="alert" size={14} /> Overdue</span> : null}
+          {overdue ? <span className="meta-chip meta-chip-overdue"><Icon name="alert" size={14} /> Overdue</span> : null}
           {todo.due_at ? <span className="meta-chip meta-chip-due"><Icon name="calendar" size={14} /> {formatDue(todo.due_at)}</span> : null}
           {todo.nanoDos.length ? <span className="meta-chip"><Icon name="task-list" size={14} /> {todo.nanoDos.filter((nanoDo) => nanoDo.is_done).length}/{todo.nanoDos.length}</span> : null}
           {todo.notes?.trim() ? <span className="meta-chip"><Icon name="copy" size={14} /> Notes</span> : null}
           {todo.due_at && todo.reminder_intent === "due" ? <span className="meta-chip"><Icon name="bell" size={14} /> Reminder</span> : null}
-          {isTodoTimeSensitive(todo) ? <span className="meta-chip meta-chip-urgent"><Icon name="clock" size={14} /> Time-sensitive</span> : null}
+          {timeSensitive ? <span className="meta-chip meta-chip-urgent"><Icon name="bolt" size={14} /> Time-sensitive</span> : null}
           {todo.is_recurring ? <span className="meta-chip"><Icon name="repeat" size={14} /> {recurrenceLabel(todo)}</span> : null}
           {todo.collabName ? <span className="meta-chip meta-chip-collab"><Icon name="users" size={14} /> {todo.collabName}</span> : null}
         </span>

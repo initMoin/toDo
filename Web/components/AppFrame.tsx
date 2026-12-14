@@ -36,7 +36,7 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
         <div className="site-header-home-brand">
           <span className="header-date"><TodayLabel /></span>
           <Link className="wordmark" href="/" aria-label={spokenBrandLabel("toDō home")}>
-            <span>toD</span><span className="wordmark-o">ō</span><span className="wordmark-plus" aria-hidden="true">+</span>
+            <WordmarkName /><span className="wordmark-plus" aria-hidden="true">+</span>
           </Link>
         </div>
         <HeaderAccountActions mode={mode} username={username} user={user} avatarPath={profileAvatarPath} webAccessState={webAccessState} />
@@ -69,13 +69,21 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
           </Link>
         ) : (
           <Link className="header-link header-icon-button header-home-link" href="/" aria-label={spokenBrandLabel("toDō Home")} title="toDō Home">
-            <Icon name="home" />
+            <Icon name="home" size={17} fill="currentColor" />
           </Link>
         )}
       </div>
 
       <div className="site-header-center">
-        <span className="site-header-title">{title ?? <BrandText>{headerTitle(mode)}</BrandText>}</span>
+        {mode === "todos" && !title ? (
+          <>
+            <span className="header-date"><TodayLabel /></span>
+            <span className="wordmark" aria-hidden="true"><WordmarkName /></span>
+            <span className="sr-only">{spokenBrandLabel("toDō")}</span>
+          </>
+        ) : (
+          <span className="site-header-title">{title ?? <BrandText>{headerTitle(mode)}</BrandText>}</span>
+        )}
       </div>
 
       <HeaderAccountActions mode={mode} username={username} user={user} avatarPath={profileAvatarPath} webAccessState={webAccessState} />
@@ -83,10 +91,12 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
   );
 }
 
+function WordmarkName() {
+  return <span className="wordmark-name" dir="ltr">toD<span className="wordmark-o">ō</span></span>;
+}
+
 function headerTitle(mode: AppFrameMode) {
   switch (mode) {
-    case "todos":
-      return "toDō";
     case "detail":
       return "your toDō";
     case "stats":
@@ -130,7 +140,7 @@ function HeaderAccountActions({
             <ProfileAvatar username={username} ownerID={user.id} avatarPath={avatarPath} size={46} />
           </Link>
           <Link className="header-link header-icon-button header-settings-link" href="/settings" aria-label="Settings" title="Settings">
-            <Icon name="gear" />
+            <Icon name="gear" size={18} strokeWidth={2.4} />
           </Link>
         </>
       ) : null}
@@ -194,7 +204,7 @@ export function AppFrame({
       <div className="app-background">
         <header className="site-header site-header-restricted">
           <span className="wordmark" aria-label="toDō">
-            <span>toD</span><span className="wordmark-o">ō</span><span className="wordmark-plus" aria-hidden="true">+</span>
+            <WordmarkName /><span className="wordmark-plus" aria-hidden="true">+</span>
           </span>
         </header>
         <main className="app-main">

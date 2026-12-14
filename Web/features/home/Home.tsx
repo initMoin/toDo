@@ -169,14 +169,12 @@ function ReadyHome({ snapshot, userID }: { snapshot: RemoteSnapshot; userID: str
             onClick={() => { if (!readOnly) setIsComposerOpen(true); }}
             disabled={readOnly}
           >
-            <span className="home-plus-mark" aria-hidden="true"><Icon name="plus" /></span>
+            <span className="home-plus-mark" aria-hidden="true"><Icon name="plus" strokeWidth={3} /></span>
             <BrandText>New toDō</BrandText>
           </button>
           <Link className="home-see-all-button" href="/todos">
-            <Icon name="check" />
             <BrandText>See all toDōs</BrandText>
-            <span className="home-count">{activeTodos.length}</span>
-            <Icon name="arrow-right" />
+            <Icon name="arrow-right" strokeWidth={2.8} />
           </Link>
         </div>
         {isComposerOpen && !readOnly ? (
@@ -233,7 +231,7 @@ function ReadyHome({ snapshot, userID }: { snapshot: RemoteSnapshot; userID: str
           <h2 id="momentum-title">Momentum</h2>
           <Link className="home-stats-button" href="/stats">
             <span>Stats</span>
-            <Icon name="bar-chart" size={16} />
+            <Icon name="bar-chart" size={16} strokeWidth={2.6} />
           </Link>
         </div>
         <div className="home-metrics">
@@ -287,7 +285,7 @@ function HomePreviewRow({ todo }: { todo: TodoPresentation }) {
         ) : null}
       </span>
       {isTodoTimeSensitive(todo) ? (
-        <span className="home-urgent-mark" aria-label="Time-sensitive"><Icon name="clock" /></span>
+        <span className="home-urgent-mark" aria-label="Time-sensitive"><Icon name="flame" /></span>
       ) : null}
     </Link>
   );

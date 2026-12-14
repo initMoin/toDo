@@ -48,7 +48,7 @@ test("renders ToDosView at the /todos route", async () => {
   const html = await response.text();
   assert.match(html, /Connect Supabase to test the Web app|class="loading-card"/);
   assert.doesNotMatch(html, /Sync and account data stay paused until this provider is resolved to a username\.|Loading your toDōs…/);
-  assert.match(html, /class="site-header-title"><span aria-hidden="true">toDō<\/span><span class="sr-only">to-do<\/span><\/span>/);
+  assert.match(html, /class="wordmark" aria-hidden="true"><span class="wordmark-name" dir="ltr">toD<span class="wordmark-o">ō<\/span><\/span><\/span><span class="sr-only">to-do<\/span>/);
 });
 
 test("renders the Web-native Account, Stats, Settings, and nested detail routes", async () => {
