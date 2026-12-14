@@ -4,6 +4,16 @@ test.describe("public Web contract", () => {
   test("keeps provider choices behind the username step", async ({ page }) => {
     await page.goto("/");
 
+    // The synced repository intentionally has no committed environment file.
+    // In that setup the public contract is the explicit configuration state;
+    // when browser-safe Supabase values are supplied, exercise the full sign-in
+    // reveal flow below.
+    if (await page.getByText("Connect Supabase to open Home", { exact: true }).count()) {
+      await expect(page.getByRole("button", { name: "Continue with Apple" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
+      return;
+    }
+
     const username = page.getByLabel("Username");
     await expect(username).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue with Apple" })).toHaveCount(0);
@@ -13,7 +23,7 @@ test.describe("public Web contract", () => {
     await page.getByRole("button", { name: "Move forward to sign-in options" }).click();
 
     await expect(page.getByRole("button", { name: "Use passkey" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Use email and password" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Use password", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue with Apple" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
     await page.getByRole("button", { name: "Other sign-in methods" }).click();
@@ -22,7 +32,7 @@ test.describe("public Web contract", () => {
   });
 
   test("serves the primary route boundaries directly", async ({ page }) => {
-    const routes = ["/", "/todos", "/stats", "/account", "/settings", "/legal/privacy", "/legal/terms"];
+    const routes = ["/", "/todos", "/stats", "/account", "/account/collabs", "/settings", "/legal/privacy", "/legal/terms"];
     const consoleErrors: string[] = [];
     page.on("console", (message) => {
       if (message.type() === "error") consoleErrors.push(message.text());
@@ -50,5 +60,19 @@ test.describe("public Web contract", () => {
       expect(response?.ok(), `${route} should return a successful response`).toBeTruthy();
       await expect(page.locator("body")).not.toContainText("Unhandled Script Error");
     }
+  });
+
+  test("keeps malformed app handoff links on the local invalid boundary", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+
+    const response = await page.goto("/handoff?code=invalid&return_to=https%3A%2F%2Fevil.example");
+    expect(response?.ok(), "the handoff boundary should render successfully").toBeTruthy();
+    await expect(page.getByRole("heading", { name: "Open toDō on your device" })).toBeVisible();
+    await expect(page.getByText("This handoff link is incomplete.", { exact: true })).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("Handoff could not be completed");
+    expect(consoleErrors, "malformed handoff links should not emit browser errors").toEqual([]);
   });
 });

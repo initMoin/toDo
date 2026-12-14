@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "@/components/Link";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Icon, type IconName } from "@/components/Icon";
+import { spokenBrandLabel } from "@/lib/spokenBrand";
 import { SignInCard } from "@/features/auth/SignInCard";
 import { AccountSetupCard } from "@/features/auth/AccountSetupCard";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -10,7 +11,7 @@ import { StateCard, LoadingCard } from "@/components/StateCard";
 import type { Collab, Tag, TodoEditorDraft, TodoPresentation } from "@/lib/types";
 import { readOnboardingStep, saveOnboardingStep, subscribeToOnboarding, type OnboardingStep } from "@/lib/onboarding";
 import {
-  hasWebPlusAccess,
+  hasWebDataAccess,
   isTodoOverdue,
   loadEntitlements,
   loadRemoteSnapshot,
@@ -30,7 +31,8 @@ export function ToDoDetail({
   todoId: string;
   onboardingStep?: OnboardingStep;
 }) {
-  const { user, session, isLoading: authLoading, isConfigured, isResolved } = useAuth();
+  const { user, session, isLoading: authLoading, isConfigured, isResolved, webAccessState } = useAuth();
+  const refreshAccountID = isResolved && ["granted", "readOnly"].includes(webAccessState) ? user?.id : null;
   const [state, setState] = useState<DetailState>({ status: "idle" });
   const [retryKey, setRetryKey] = useState(0);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -42,7 +44,10 @@ export function ToDoDetail({
   );
   const guidedStep = onboardingStep ?? storedOnboardingStep;
 
-  useEffect(() => subscribeToWebRefresh(() => setRetryKey((value) => value + 1)), []);
+  useEffect(() => {
+    if (!refreshAccountID) return;
+    return subscribeToWebRefresh(() => setRetryKey((value) => value + 1));
+  }, [refreshAccountID]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -56,7 +61,7 @@ export function ToDoDetail({
     void (async () => {
       try {
         const entitlements = await loadEntitlements();
-        if (!hasWebPlusAccess(entitlements)) {
+        if (!hasWebDataAccess(entitlements)) {
           if (isCurrent) setState({ status: "blocked" });
           return;
         }
@@ -146,6 +151,10 @@ export function ToDoDetail({
 
   async function handleCompletionChange(isDone: boolean) {
     if (state.status !== "ready" || isUpdating) return;
+    if (webAccessState !== "granted") {
+      setMutationError("Web is read-only until toDō+ access is restored.");
+      return;
+    }
 
     setIsUpdating(true);
     setMutationError(null);
@@ -178,6 +187,7 @@ export function ToDoDetail({
       guidedStep={guidedStep}
       isUpdating={isUpdating}
       mutationError={mutationError}
+      readOnly={webAccessState !== "granted"}
       onCompletionChange={handleCompletionChange}
       onTodoSaved={(result) => setState((current) => current.status === "ready" ? {
         ...current,
@@ -208,6 +218,7 @@ function DetailContent({
   guidedStep,
   isUpdating,
   mutationError,
+  readOnly,
   onCompletionChange,
   onTodoSaved,
 }: {
@@ -218,16 +229,30 @@ function DetailContent({
   guidedStep: OnboardingStep | null;
   isUpdating: boolean;
   mutationError: string | null;
+  readOnly: boolean;
   onCompletionChange: (isDone: boolean) => Promise<void>;
   onTodoSaved: (result: TodoSaveResult, draft: TodoEditorDraft) => void;
 }) {
   const [isEditing, setIsEditing] = useState(false);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreEditFocus = useRef(false);
+  useEffect(() => {
+    if (!isEditing && restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButtonRef.current?.focus();
+    }
+  }, [isEditing]);
+  function closeEditor() {
+    const active = document.activeElement;
+    restoreEditFocus.current = active === document.body || Boolean(active?.closest(".todo-editor"));
+    setIsEditing(false);
+  }
   const isDone = todo.is_done || ["done", "archived"].includes(todo.lifecycle_state ?? "");
   const isOverdue = !isDone && isTodoOverdue(todo);
 
-  if (isEditing) {
+  if (isEditing && !readOnly) {
     return (
-      <section className="detail-shell" aria-labelledby="detail-edit-title">
+      <div className="detail-shell">
         <TodoEditor
           userID={userID}
           mode="edit"
@@ -236,11 +261,11 @@ function DetailContent({
           existingTags={existingTags}
           onSaved={(result, draft) => {
             onTodoSaved(result, draft);
-            setIsEditing(false);
+            closeEditor();
           }}
-          onCancel={() => setIsEditing(false)}
+          onCancel={closeEditor}
         />
-      </section>
+      </div>
     );
   }
 
@@ -257,10 +282,12 @@ function DetailContent({
           </p>
           <div className="detail-actions">
           <button
+            ref={editButtonRef}
             className="detail-edit-button"
             type="button"
             onClick={() => setIsEditing(true)}
-            aria-label="Edit toDō"
+            disabled={readOnly}
+            aria-label={spokenBrandLabel("Edit toDō")}
             title="Edit toDō"
           >
             <Icon name="edit" size={19} />
@@ -270,7 +297,7 @@ function DetailContent({
             className="primary-button detail-complete-action"
             type="button"
             onClick={() => void onCompletionChange(!isDone)}
-            disabled={isUpdating}
+            disabled={isUpdating || readOnly}
             aria-busy={isUpdating}
           >
             <Icon name="check" size={19} />
@@ -331,12 +358,12 @@ function DetailContent({
         </section>
       ) : null}
 
-      <section className="detail-subsection" aria-labelledby="nanodos-title">
-        <div className="detail-subsection-heading">
-          <h2 id="nanodos-title">NanoDos</h2>
-          <span>{todo.nanoDos.length}</span>
-        </div>
-        {todo.nanoDos.length ? (
+      {todo.nanoDos.length ? (
+        <section className="detail-subsection" aria-labelledby="nanodos-title">
+          <div className="detail-subsection-heading">
+            <h2 id="nanodos-title">NanoDos</h2>
+            <span>{todo.nanoDos.length}</span>
+          </div>
           <ul className="nano-list">
             {todo.nanoDos.map((nanoDo) => (
               <li className={nanoDo.is_done ? "nano-done" : ""} key={nanoDo.id}>
@@ -345,10 +372,8 @@ function DetailContent({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="detail-muted">No NanoDos yet.</p>
-        )}
-      </section>
+        </section>
+      ) : null}
 
       {todo.notes?.trim() ? (
         <section className="detail-subsection" aria-labelledby="notes-title">
@@ -357,9 +382,6 @@ function DetailContent({
         </section>
       ) : null}
 
-      {!todo.due_at && !todo.collabName && !todo.is_recurring && !todo.tags.length && !todo.nanoDos.length && !todo.notes?.trim() ? (
-        <p className="detail-muted detail-empty-message">No extra detail yet. Add a due date, notes, tags, or NanoDos to make this toDō more useful.</p>
-      ) : null}
     </section>
   );
 }

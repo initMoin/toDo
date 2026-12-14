@@ -4,7 +4,11 @@ import type { ReactNode } from "react";
 import Link from "@/components/Link";
 import { useSyncExternalStore } from "react";
 import { Icon } from "@/components/Icon";
+import { BrandText } from "@/components/BrandText";
+import { spokenBrandLabel } from "@/lib/spokenBrand";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { AccountSetupCard } from "@/features/auth/AccountSetupCard";
+import { SignInCard } from "@/features/auth/SignInCard";
 import { ProfileAvatar } from "@/features/account/ProfileAvatar";
 import { LoadingCard } from "@/components/StateCard";
 
@@ -17,12 +21,13 @@ type AppFrameMode =
   | "settings-detail"
   | "settings-releases"
   | "account"
+  | "account-detail"
   | "account-settings"
   | "account-profile"
   | "account-profile-settings";
 
 function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
-  const { user, profileUsername, profileAvatarURL, webAccessState } = useAuth();
+  const { user, profileUsername, profileAvatarPath, webAccessState } = useAuth();
   const username = profileUsername ?? "toDō account";
 
   if (mode === "home") {
@@ -30,11 +35,11 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
       <header className="site-header site-header-home">
         <div className="site-header-home-brand">
           <span className="header-date"><TodayLabel /></span>
-          <Link className="wordmark" href="/" aria-label="toDō home">
+          <Link className="wordmark" href="/" aria-label={spokenBrandLabel("toDō home")}>
             <span>toD</span><span className="wordmark-o">ō</span><span className="wordmark-plus" aria-hidden="true">+</span>
           </Link>
         </div>
-        <HeaderAccountActions mode={mode} username={username} user={user} avatarURL={profileAvatarURL} webAccessState={webAccessState} />
+        <HeaderAccountActions mode={mode} username={username} user={user} avatarPath={profileAvatarPath} webAccessState={webAccessState} />
       </header>
     );
   }
@@ -43,11 +48,15 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
     <header className={`site-header site-header-${mode}`}>
       <div className="site-header-side site-header-side-left">
         {mode === "detail" ? (
-          <Link className="header-link header-icon-button" href="/todos" aria-label="Back to active toDōs" title="Back to active toDōs">
+          <Link className="header-link header-icon-button" href="/todos" aria-label={spokenBrandLabel("Back to active toDōs")} title="Back to active toDōs">
             <Icon name="arrow-left" />
           </Link>
         ) : mode === "settings-detail" || mode === "settings-releases" || mode === "account-settings" ? (
           <Link className="header-link header-icon-button" href="/settings" aria-label="Back to Settings" title="Back to Settings">
+            <Icon name="arrow-left" />
+          </Link>
+        ) : mode === "account-detail" ? (
+          <Link className="header-link header-icon-button" href="/account" aria-label="Back to Account" title="Back to Account">
             <Icon name="arrow-left" />
           </Link>
         ) : mode === "account-profile-settings" ? (
@@ -59,17 +68,17 @@ function SiteHeader({ mode, title }: { mode: AppFrameMode; title?: string }) {
             <Icon name="arrow-left" />
           </Link>
         ) : (
-          <Link className="header-link header-icon-button header-home-link" href="/" aria-label="toDō Home" title="toDō Home">
+          <Link className="header-link header-icon-button header-home-link" href="/" aria-label={spokenBrandLabel("toDō Home")} title="toDō Home">
             <Icon name="home" />
           </Link>
         )}
       </div>
 
       <div className="site-header-center">
-        <span className="site-header-title">{title ?? headerTitle(mode)}</span>
+        <span className="site-header-title">{title ?? <BrandText>{headerTitle(mode)}</BrandText>}</span>
       </div>
 
-      <HeaderAccountActions mode={mode} username={username} user={user} avatarURL={profileAvatarURL} webAccessState={webAccessState} />
+      <HeaderAccountActions mode={mode} username={username} user={user} avatarPath={profileAvatarPath} webAccessState={webAccessState} />
     </header>
   );
 }
@@ -89,6 +98,7 @@ function headerTitle(mode: AppFrameMode) {
     case "settings-releases":
       return "release history";
     case "account":
+    case "account-detail":
     case "account-settings":
       return "account";
     case "account-profile":
@@ -103,21 +113,21 @@ function HeaderAccountActions({
   mode,
   username,
   user,
-  avatarURL,
+  avatarPath,
   webAccessState,
 }: {
   mode: AppFrameMode;
   username: string;
-  user: { user_metadata?: Record<string, unknown> } | null;
-  avatarURL: string | null;
+  user: { id: string; user_metadata?: Record<string, unknown> } | null;
+  avatarPath: string | null;
   webAccessState: ReturnType<typeof useAuth>["webAccessState"];
 }) {
   return (
     <div className="site-header-side site-header-side-right">
-      {user && mode === "home" && webAccessState === "granted" ? (
+      {user && mode === "home" && ["granted", "readOnly"].includes(webAccessState) ? (
         <>
           <Link className="header-profile-link" href="/account" aria-label={`Open @${username} Account`} title={`Open @${username} Account`}>
-            <ProfileAvatar username={username} avatarURL={avatarURL} size={46} />
+            <ProfileAvatar username={username} ownerID={user.id} avatarPath={avatarPath} size={46} />
           </Link>
           <Link className="header-link header-icon-button header-settings-link" href="/settings" aria-label="Settings" title="Settings">
             <Icon name="gear" />
@@ -153,9 +163,33 @@ export function AppFrame({
   mode?: AppFrameMode;
   title?: string;
 }) {
-  const { user, isResolved, webAccessState, signOut } = useAuth();
+  const { user, isResolved, isLoading, isRestoringSession, isConfigured, webAccessState, signOut } = useAuth();
 
-  if (user && isResolved && webAccessState !== "granted") {
+  // Do not briefly mount account controls while browser session restoration
+  // is pending, or expose direct Settings subviews to a signed-out visitor.
+  if (!user && isConfigured) {
+    return <div className="app-background">
+      <SiteHeader mode={mode} title={title} />
+      <main className="app-main">
+        {isRestoringSession ? <div className="state-layout"><LoadingCard /></div> : <div className="auth-layout"><SignInCard /></div>}
+      </main>
+    </div>;
+  }
+
+  // Unresolved sessions must not mount protected route content or its effects.
+  // This also covers direct URLs to Settings subviews during an MFA challenge.
+  if (user && !isResolved) {
+    return (
+      <div className="app-background">
+        <SiteHeader mode={mode} title={title} />
+        <main className="app-main">
+          {isLoading ? <div className="state-layout"><LoadingCard /></div> : <div className="auth-layout"><AccountSetupCard /></div>}
+        </main>
+      </div>
+    );
+  }
+
+  if (user && isResolved && !["granted", "readOnly"].includes(webAccessState)) {
     return (
       <div className="app-background">
         <header className="site-header site-header-restricted">
@@ -173,7 +207,7 @@ export function AppFrame({
                 <span className="restricted-access-icon" aria-hidden="true">
                   <Icon name={webAccessState === "denied" ? "plus" : "alert"} size={28} />
                 </span>
-                <h2>{webAccessState === "denied" ? "toDō+ required" : "Web access unavailable"}</h2>
+                <h2>{webAccessState === "denied" ? "toDō+ required" : webAccessState === "paused" ? "Web access paused" : "Web access unavailable"}</h2>
                 <button
                   className="restricted-logout-button"
                   type="button"
@@ -194,6 +228,12 @@ export function AppFrame({
   return (
     <div className="app-background">
       <SiteHeader mode={mode} title={title} />
+      {user && isResolved && webAccessState === "readOnly" ? (
+        <div className="web-access-banner" role="status">
+          <Icon name="alert" size={16} />
+          <span>Web is read-only while your toDō+ access is paused. Renew or restore access before making changes.</span>
+        </div>
+      ) : null}
       <main className="app-main">{children}</main>
     </div>
   );

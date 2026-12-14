@@ -1,0 +1,260 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { mockRealtime } from "./realtimeMock";
+
+const runtimeErrors = new WeakMap<Page, string[]>();
+test.beforeEach(async ({ page }) => {
+  const errors: string[] = [];
+  runtimeErrors.set(page, errors);
+  page.on("pageerror", (error) => errors.push(error.message));
+});
+test.afterEach(async ({ page }) => {
+  expect(runtimeErrors.get(page), "Routes must not produce browser runtime errors").toEqual([]);
+});
+
+const accountID = "b1111111-1111-4111-8111-111111111111";
+const taskID = "d1111111-1111-4111-8111-111111111111";
+const task = "moin.shift() long readable task — ".repeat(8);
+
+async function fixture(page: Page, mode: "full" | "paused" | "error" | "signedOut" = "full") {
+  const now = Math.floor(Date.now() / 1000);
+  const factor = { id: "f1111111-1111-4111-8111-111111111111", factor_type: "totp", status: "verified", created_at: "2026-01-01T00:00:00Z" };
+  const user = { id: accountID, aud: "authenticated", role: "authenticated", email: "fixture@example.test", email_confirmed_at: "2026-01-01T00:00:00Z", factors: [factor], app_metadata: { provider: "email", providers: ["email"] }, user_metadata: {}, identities: [], created_at: "2026-01-01T00:00:00Z" };
+  const payload = Buffer.from(JSON.stringify({ sub: accountID, role: "authenticated", exp: now + 3600, aal: "aal2", amr: [{ method: "totp", timestamp: now }] })).toString("base64url");
+  const session = { access_token: `eyJhbGciOiJIUzI1NiJ9.${payload}.synthetic-signature`, refresh_token: "synthetic-review-refresh", expires_in: 3600, expires_at: now + 3600, token_type: "bearer", user };
+  await page.addInitScript(({ session, signedOut }) => {
+    if (!signedOut) localStorage.setItem("sb-web-review-test-auth-token", JSON.stringify(session));
+  }, { session, signedOut: mode === "signedOut" });
+  const reads: string[] = [];
+  await mockRealtime(page);
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === "http://127.0.0.1:3003" || !["http:", "https:"].includes(url.protocol)) return route.continue();
+    if (url.origin !== "https://web-review-test.invalid") throw new Error("Review blocked an external request.");
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.pathname === "/auth/v1/user") return json(user);
+    if (url.pathname === "/auth/v1/settings") return json({ passkeys_enabled: false });
+    if (url.pathname.startsWith("/auth/v1/")) return json([]);
+    if (url.pathname === "/rest/v1/rpc/current_account_mfa_recovery_status") return json({ locked: false, state: "none" });
+    if (url.pathname === "/rest/v1/profiles") {
+      const profile = { id: accountID, username: `moin.shift_${"a".repeat(19)}`, avatar_path: null, account_setup_version: 2 };
+      return json(request.headers().accept?.includes("vnd.pgrst.object") ? profile : [profile]);
+    }
+    if (url.pathname === "/rest/v1/current_account_entitlements") return mode === "error" ? json({ message: "Synthetic unavailable" }, 503) : json([{ account_id: accountID, entitlement_key: "todo_plus", status: mode === "paused" ? "expired" : "active", access_mode: mode === "paused" ? "read_only" : "full", expires_at: null, web_read_only_until: mode === "paused" ? "2020-01-01T00:00:00Z" : null }]);
+    if (url.pathname.startsWith("/rest/v1/")) reads.push(url.pathname);
+    if (url.pathname === "/rest/v1/todos") return json([{ id: taskID, user_id: accountID, task, notes: "moin.shift() readable notes ".repeat(10), is_done: false, lifecycle_state: "active", due_at: "2032-02-29T15:15:00Z", due_time_zone: "America/Chicago", is_recurring: true, recurrence_unit: "months", recurrence_interval: 1, recurrence_mode: "finite", recurrence_count: 3, recurrence_anchor_at: "2032-02-29T15:15:00Z", reminder_intent: "due", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }]);
+    if (url.pathname === "/rest/v1/rpc/current_collaboration_access") return json({ accepted_outgoing_count: 0, outgoing_invitation_limit: null, has_unlimited_collaboration: true, can_send_invitation: true });
+    if (url.pathname === "/rest/v1/notification_preferences") return json(null);
+    return json([]);
+  });
+  return reads;
+}
+
+async function noPageOverflow(page: Page) {
+  const overflow = await page.evaluate(() => {
+    const width = document.documentElement.scrollWidth, viewport = innerWidth;
+    const elements = width <= viewport + 1 ? [] : [...document.querySelectorAll("main *")].flatMap(element => {
+      const box = element.getBoundingClientRect();
+      return box.right > innerWidth + 1 ? [{ tag: element.tagName, className: element.className, right: Math.round(box.right), width: Math.round(box.width) }] : [];
+    }).slice(0, 10);
+    return { width, viewport, elements };
+  });
+  expect(overflow.width, `Overflow at ${page.url()}: ${JSON.stringify(overflow.elements)}`).toBeLessThanOrEqual(overflow.viewport + 1);
+}
+
+async function textContrast(control: Locator) {
+  return control.evaluate(element => {
+    const canvas = document.createElement("canvas"); canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d")!;
+    const luminance = (color: string) => {
+      context.fillStyle = color; context.fillRect(0, 0, 1, 1);
+      const channels = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
+        const n = value / 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4;
+      });
+      return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+    };
+    const style = getComputedStyle(element), a = luminance(style.color), b = luminance(style.backgroundColor);
+    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  });
+}
+
+test("authored brand labels have a spoken reading without changing visible branding or user text", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/");
+  await expect(page).toHaveTitle("toDō Web — Keep what matters in step");
+  await expect(page.getByRole("link", { name: "to-do home", exact: true })).toBeVisible();
+  const capture = page.getByRole("button", { name: "New to-do", exact: true });
+  await expect(capture.getByText("New toDō", { exact: true })).toBeVisible();
+  await capture.focus(); await capture.press("Enter");
+  const editor = page.locator(".todo-editor");
+  await expect(editor.getByRole("heading", { name: "New to-do", exact: true })).toBeVisible();
+  const input = editor.getByRole("textbox", { name: "to-do", exact: true });
+  await expect(input).toBeFocused();
+  await expect(editor.locator('.todo-editor-label[aria-hidden="true"]')).toBeVisible();
+  await expect(editor.locator('.todo-editor-label[aria-hidden="true"]')).toHaveText("toDō");
+  await input.fill("moin.shift() toDō draft remains unchanged");
+  await expect(input).toHaveValue("moin.shift() toDō draft remains unchanged");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(capture).toBeFocused();
+  await page.goto("/todos");
+  const search = page.getByRole("searchbox", { name: "Search to-dos, notes, tags, and NanoDos", exact: true });
+  await expect(search).toBeVisible();
+  await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
+});
+
+for (const width of [320, 768, 1280]) {
+  test(`responsive routes at ${width}px with long content`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await fixture(page);
+    await page.setViewportSize({ width, height: 900 });
+    for (const path of ["/", "/todos", `/todos/${taskID}`, "/account", "/account/profile", "/account/collabs", "/stats", "/settings", "/settings/appearance", "/settings/behavior", "/settings/notifications", "/settings/tags", "/settings/data", "/settings/archives", "/settings/trash", "/settings/sync", "/settings/membership", "/settings/about", "/settings/releases"]) {
+      await page.goto(path);
+      await expect(page.locator("main h1").first()).toBeAttached();
+      await expect(page.locator(".loading-card")).toHaveCount(0);
+      await expect(page.locator("main .sign-in-card")).toHaveCount(0);
+      await noPageOverflow(page);
+      if (path === "/account/profile") {
+        for (const element of await page.locator(".profile-summary h2, .profile-row strong").all()) {
+          const box = await element.boundingBox();
+          expect(box).not.toBeNull(); expect(box!.x).toBeGreaterThanOrEqual(0);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+        }
+      }
+    }
+    await page.goto(`/todos/${taskID}`);
+    await page.getByRole("button", { name: "Edit to-do", exact: true }).click();
+    await noPageOverflow(page);
+    await expect(page.getByRole("button", { name: "Update to-do", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close to-do editor", exact: true }).click();
+    await page.getByRole("link", { name: "Back to active to-dos", exact: true }).click();
+    await expect(page).toHaveURL(/\/todos$/);
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: task, exact: true })).toBeVisible();
+  });
+}
+
+test("sign-in focus remains visible, unclipped and usable with reduced motion and large text", async ({ page }) => {
+  await fixture(page, "signedOut");
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const username = page.getByLabel("Username", { exact: true });
+  await expect(username).toBeVisible();
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await username.focus();
+  await username.fill("web_review");
+  const focus = await username.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const inset = Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+    let parent = element.parentElement;
+    while (parent) {
+      const css = getComputedStyle(parent);
+      if ([css.overflow, css.overflowX, css.overflowY].some((value) => ["hidden", "clip"].includes(value))) {
+        const bounds = parent.getBoundingClientRect();
+        if (rect.left - inset < bounds.left || rect.right + inset > bounds.right || rect.top - inset < bounds.top || rect.bottom + inset > bounds.bottom) return { visible: false };
+      }
+      parent = parent.parentElement;
+    }
+    return { visible: style.outlineStyle !== "none" || style.boxShadow !== "none" };
+  });
+  expect(focus.visible).toBe(true);
+  await noPageOverflow(page);
+  await username.press("Enter");
+  await expect(page.getByRole("button", { name: "Use passkey", exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "Use password", exact: true }).click();
+  await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
+  await expect(page.getByLabel("Email", { exact: true })).toHaveCount(0);
+  await noPageOverflow(page);
+});
+
+test("task editors focus the first field and restore their keyboard opener on cancel", async ({ page }) => {
+  await fixture(page);
+  for (const [path, name] of [["/", "New to-do"], [`/todos/${taskID}`, "Edit to-do"]]) {
+    await page.goto(path);
+    const opener = page.getByRole("button", { name, exact: true });
+    await opener.focus(); await opener.press("Enter");
+    await expect(page.getByRole("textbox", { name: "to-do", exact: true })).toBeFocused();
+    expect(await page.locator("[aria-labelledby]").evaluateAll(elements => elements.flatMap(element =>
+      (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(id => id && !document.getElementById(id))))).toEqual([]);
+    await page.getByRole("button", { name: "Close to-do editor", exact: true }).click();
+    await expect(opener).toBeFocused();
+  }
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`passkey action retains readable contrast across themes in ${colorScheme} appearance`, async ({ page }) => {
+    await fixture(page, "signedOut");
+    await page.emulateMedia({ colorScheme });
+    await page.goto("/");
+    await page.getByLabel("Username", { exact: true }).fill("web_review");
+    await page.getByRole("button", { name: "Move forward to sign-in options", exact: true }).click();
+    const button = page.getByRole("button", { name: "Use passkey", exact: true });
+    for (const theme of ["default", "coastal", "ember", "orchard", "midnight", "shift"]) {
+      await page.evaluate(({ theme, colorScheme }) => {
+        document.documentElement.dataset.todoTheme = theme;
+        document.documentElement.dataset.todoAppearance = colorScheme;
+      }, { theme, colorScheme });
+      for (const hover of [false, true]) {
+        if (hover) await button.hover(); else await page.mouse.move(0, 0);
+        // Transitions are presentation-only; sample their settled colors.
+        await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+        const contrast = await textContrast(button);
+        expect(contrast, `${theme}/${colorScheme}/${hover ? "hover" : "rest"}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  test(`yellow and green task actions remain legible across themes in ${colorScheme} appearance`, async ({ page }) => {
+    await fixture(page);
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    for (const [path, selectors] of [
+      ["/", [".home-new-button", ".home-stats-button"]],
+      ["/todos", [".workspace-new-button"]],
+      [`/todos/${taskID}`, [".detail-action-row .primary-button"]],
+    ] as const) {
+      await page.goto(path);
+      await expect(page.locator(selectors[0])).toBeVisible();
+      for (const theme of ["default", "coastal", "ember", "orchard", "midnight", "shift"]) {
+        await page.evaluate(({ theme, colorScheme }) => {
+          document.documentElement.dataset.todoTheme = theme;
+          document.documentElement.dataset.todoAppearance = colorScheme;
+        }, { theme, colorScheme });
+        for (const selector of selectors) {
+          const control = page.locator(selector); await expect(control).toBeVisible();
+          for (const hover of [false, true]) {
+            if (hover) await control.hover(); else await page.mouse.move(0, 0);
+            await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+            expect(await textContrast(control), `${path}/${theme}/${colorScheme}/${selector}/${hover}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+  });
+}
+
+for (const mode of ["paused", "error"] as const) {
+  test(`${mode} presentation fails closed without mounting data routes`, async ({ page }) => {
+    const reads = await fixture(page, mode);
+    await page.goto("/settings/data");
+    await expect(page.getByRole("heading", { name: mode === "paused" ? "Web access paused" : "Web access unavailable", exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Log out", exact: true })).toBeVisible();
+    expect(reads).toEqual([]);
+  });
+}
+
+test.describe("Chicago clock-change input", () => {
+  test.use({ timezoneId: "America/Chicago" });
+  test("rejects a nonexistent DST time instead of shifting and saving it", async ({ page }) => {
+    await fixture(page);
+    await page.goto("/todos");
+    await page.getByRole("button", { name: "Add a new to-do", exact: true }).click();
+    await page.getByRole("textbox", { name: "to-do", exact: true }).fill("DST fixture");
+    await page.getByLabel("Due", { exact: true }).fill("2030-03-10T02:30");
+    await expect(page.getByRole("button", { name: "Save to-do", exact: true })).toBeDisabled();
+    await expect(page.getByText("Choose a valid local time; this time may not exist because the clocks change.", { exact: true })).toBeVisible();
+    await page.getByLabel("Due", { exact: true }).fill("2030-03-10T03:30");
+    await expect(page.getByRole("button", { name: "Save to-do", exact: true })).toBeEnabled();
+    await expect(page.getByLabel("Due", { exact: true })).toHaveValue("2030-03-10T03:30");
+  });
+});

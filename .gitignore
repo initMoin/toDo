@@ -29,7 +29,8 @@ Google/ToDo_onGoogle/app/supabase.properties
 Web/node_modules/
 Web/.next/
 Web/.vinext/
-Web/build/
+Web/build/*
+!Web/build/sites-vite-plugin.ts
 Web/dist/
 Web/.wrangler/
 Web/.env*

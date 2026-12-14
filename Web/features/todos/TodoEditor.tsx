@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@/components/Icon";
+import { BrandText } from "@/components/BrandText";
+import { spokenBrandLabel } from "@/lib/spokenBrand";
 import type { Collab, Tag, TodoEditorDraft, TodoEditorNanoDo, TodoPresentation } from "@/lib/types";
 import { createTodo, TodoSaveError, updateTodoDetails, type TodoSaveResult } from "./data";
 import { readStoredWebPreferences } from "@/lib/webPreferences";
+import { toDueDateISO, toLocalDateTimeInput } from "@/lib/todoSchedule";
+import { useAuth } from "@/features/auth/AuthProvider";
 
 export function TodoEditor({
   userID,
@@ -23,11 +27,27 @@ export function TodoEditor({
   onSaved: (result: TodoSaveResult, draft: TodoEditorDraft) => void;
   onCancel: () => void;
 }) {
+  const { webAccessState } = useAuth();
+  const readOnly = webAccessState !== "granted";
   const [draft, setDraft] = useState<TodoEditorDraft>(() => draftFromTodo(initialTodo));
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dueError, setDueError] = useState<string | null>(null);
   const [isPartiallySaved, setIsPartiallySaved] = useState(false);
   const [showTags, setShowTags] = useState(mode === "edit");
+  const taskRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const input = taskRef.current;
+    const editor = input?.closest(".todo-editor");
+    const previous = document.activeElement;
+    input?.focus();
+    return () => {
+      // Only restore focus when it still belongs to this editor. A delayed save
+      // must not steal focus from a control the user has since moved to.
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected &&
+          (editor?.contains(document.activeElement) || document.activeElement === document.body)) previous.focus();
+    };
+  }, []);
   useEffect(() => {
     if (mode === "edit") return;
     const timer = window.setTimeout(() => setShowTags(readStoredWebPreferences().tagsByDefault), 0);
@@ -46,7 +66,7 @@ export function TodoEditor({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSaving) return;
+    if (isSaving || dueError || readOnly) return;
 
     setIsSaving(true);
     setError(null);
@@ -90,17 +110,19 @@ export function TodoEditor({
       <div className="todo-editor-heading">
         <div>
           <p className="eyebrow">{mode === "create" ? "Capture" : "Edit"}</p>
-          <h2 id={`${mode}-todo-title`}>{mode === "create" ? "New toDō" : "Edit toDō"}</h2>
+          <h2 id={`${mode}-todo-title`}><BrandText>{mode === "create" ? "New toDō" : "Edit toDō"}</BrandText></h2>
         </div>
-        <button className="composer-close" type="button" onClick={onCancel} aria-label="Close toDō editor" title="Close">
+        <button className="composer-close" type="button" onClick={onCancel} aria-label={spokenBrandLabel("Close toDō editor")} title="Close">
           <Icon name="close" />
         </button>
       </div>
 
       <form onSubmit={handleSubmit}>
         <label className="todo-editor-field todo-editor-task-field">
-          <span className="todo-editor-label">toDō</span>
+          <span className="todo-editor-label" aria-hidden="true">toDō</span>
+          <span className="sr-only">to-do</span>
           <textarea
+            ref={taskRef}
             value={draft.task}
             onChange={(event) => updateDraft({ task: event.target.value })}
             placeholder="What do you wanna toDō?"
@@ -114,7 +136,16 @@ export function TodoEditor({
             <input
               type="datetime-local"
               value={toLocalDateTimeInput(draft.due_at)}
-              onChange={(event) => updateDraft({ due_at: event.target.value ? toDueDateISO(event.target.value, readStoredWebPreferences().dueTime) : null })}
+              aria-invalid={Boolean(dueError)}
+              aria-describedby={dueError ? "todo-due-error" : undefined}
+              onChange={(event) => {
+                const value = event.target.value;
+                const due = value ? toDueDateISO(value, readStoredWebPreferences().dueTime) : null;
+                setDueError(value && !due ? "Choose a valid local time; this time may not exist because the clocks change." : null);
+                if (value && !due) return;
+                updateDraft({ due_at: due, due_time_zone: due ? Intl.DateTimeFormat().resolvedOptions().timeZone : null,
+                  ...(!due ? { is_recurring: false } : {}) });
+              }}
             />
           </label>
 
@@ -167,12 +198,12 @@ export function TodoEditor({
           <div className="todo-editor-section-heading">
             <div>
               <h3 id={`${mode}-repeat-title`}><Icon name="repeat" size={17} /> Repeat</h3>
-              <p>Keep a recurring toDō on your list.</p>
             </div>
             <input
               className="todo-editor-toggle"
               type="checkbox"
-              checked={draft.is_recurring}
+              checked={draft.is_recurring && Boolean(draft.due_at)}
+              disabled={!draft.due_at}
               onChange={(event) => updateDraft({ is_recurring: event.target.checked })}
               aria-label="Repeat toDō"
             />
@@ -180,7 +211,7 @@ export function TodoEditor({
           {draft.is_recurring ? (
             <div className="todo-editor-repeat-fields">
               <label className="todo-editor-field"><span className="todo-editor-label">Every</span><input type="number" min={1} max={999} value={draft.recurrence_interval ?? 1} onChange={(event) => updateDraft({ recurrence_interval: Number(event.target.value) || 1 })} /></label>
-              <label className="todo-editor-field"><span className="todo-editor-label">Unit</span><select value={draft.recurrence_unit ?? "days"} onChange={(event) => updateDraft({ recurrence_unit: event.target.value })}>{["minutes", "hours", "days", "weeks", "months", "years"].map((unit) => <option value={unit} key={unit}>{unit}</option>)}</select></label>
+              <label className="todo-editor-field"><span className="todo-editor-label">Unit</span><select value={draft.recurrence_unit ?? "days"} onChange={(event) => updateDraft({ recurrence_unit: event.target.value })}>{["seconds", "minutes", "hours", "days", "weeks", "months", "years"].map((unit) => <option value={unit} key={unit}>{unit}</option>)}</select></label>
               <label className="todo-editor-field"><span className="todo-editor-label">Mode</span><select value={draft.recurrence_mode ?? "continuous"} onChange={(event) => updateDraft({ recurrence_mode: event.target.value as TodoEditorDraft["recurrence_mode"] })}><option value="continuous">Continuous</option><option value="finite">Fixed count</option></select></label>
               {draft.recurrence_mode === "finite" ? <label className="todo-editor-field"><span className="todo-editor-label">Count</span><input type="number" min={1} max={365} value={draft.recurrence_count ?? 1} onChange={(event) => updateDraft({ recurrence_count: Number(event.target.value) || 1 })} /></label> : null}
             </div>
@@ -191,7 +222,6 @@ export function TodoEditor({
           <div className="todo-editor-section-heading">
             <div>
               <h3 id={`${mode}-nanodos-title`}><Icon name="task-list" size={17} /> NanoDos</h3>
-              <p>Break this toDō into smaller steps.</p>
             </div>
             <button className="icon-action-button" type="button" onClick={addNanoDo} aria-label="Add NanoDo" title="Add NanoDo"><Icon name="plus" /></button>
           </div>
@@ -204,16 +234,17 @@ export function TodoEditor({
                   <button className="icon-action-button icon-action-button-quiet" type="button" onClick={() => removeNanoDo(index)} aria-label={`Remove NanoDo ${index + 1}`} title="Remove NanoDo"><Icon name="close" size={16} /></button>
                 </div>
               ))}
-              <label className="todo-editor-check-row"><input type="checkbox" checked={draft.complete_when_all_nanodos_done} onChange={(event) => updateDraft({ complete_when_all_nanodos_done: event.target.checked })} /><span>Complete toDō when all NanoDos are done</span></label>
+              <label className="todo-editor-check-row"><input type="checkbox" checked={draft.complete_when_all_nanodos_done} onChange={(event) => updateDraft({ complete_when_all_nanodos_done: event.target.checked })} /><span aria-hidden="true">Complete toDō when all NanoDos are done</span><span className="sr-only">Complete to-do when all NanoDos are done</span></label>
             </div>
-          ) : <p className="todo-editor-empty">No NanoDos yet.</p>}
+          ) : null}
         </section>
 
+        {dueError ? <p className="inline-error" id="todo-due-error" role="alert">{dueError}</p> : null}
         {error ? <p className="inline-error" role="alert">{error}</p> : null}
         {isPartiallySaved ? <button className="secondary-button" type="button" onClick={() => window.location.reload()}>Reload this view</button> : null}
         <div className="todo-editor-actions">
           <button className="secondary-button" type="button" onClick={onCancel} disabled={isSaving}>Cancel</button>
-          <button className="primary-button todo-editor-save" type="submit" disabled={!draft.task.trim() || isSaving || isPartiallySaved} aria-busy={isSaving}><Icon name="check" size={18} /> {isSaving ? "Saving…" : mode === "create" ? "Save toDō" : "Update toDō"}</button>
+          <button className="primary-button todo-editor-save" type="submit" disabled={readOnly || !draft.task.trim() || isSaving || isPartiallySaved || Boolean(dueError)} aria-busy={isSaving}><Icon name="check" size={18} /> <BrandText>{isSaving ? "Saving…" : mode === "create" ? "Save toDō" : "Update toDō"}</BrandText></button>
         </div>
       </form>
     </section>
@@ -225,6 +256,7 @@ function draftFromTodo(todo?: TodoPresentation | null): TodoEditorDraft {
     task: todo?.task ?? "",
     notes: todo?.notes ?? "",
     due_at: todo?.due_at ?? null,
+    due_time_zone: todo?.due_time_zone ?? null,
     reminder_intent: todo?.reminder_intent === "time_sensitive" ? "timeSensitive" : (todo?.reminder_intent as TodoEditorDraft["reminder_intent"]) ?? "soft",
     is_recurring: Boolean(todo?.is_recurring),
     recurrence_unit: todo?.recurrence_unit ?? null,
@@ -236,18 +268,4 @@ function draftFromTodo(todo?: TodoPresentation | null): TodoEditorDraft {
     nanoDos: todo?.nanoDos.map((nanoDo) => ({ id: nanoDo.id, task: nanoDo.task, is_done: nanoDo.is_done, due_at: nanoDo.due_at })) ?? [],
     complete_when_all_nanodos_done: Boolean(todo?.complete_when_all_nanodos_done),
   };
-}
-
-function toLocalDateTimeInput(value: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function toDueDateISO(value: string, defaultTime: string) {
-  const [datePart, timePart] = value.split("T");
-  const parsed = new Date(`${datePart}T${timePart || defaultTime}`);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }

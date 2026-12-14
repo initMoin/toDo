@@ -1,5 +1,8 @@
 import { supabase, supabaseConfiguration } from "@/lib/supabase";
 
+const INTEGRATION_TIMEOUT_MS = 12_000;
+const CLIPBOARD_TIMEOUT_MS = 2_000;
+
 export type WebNotificationPreferencePatch = {
   web_reminders_enabled?: boolean;
   web_reminder_sound?: string;
@@ -77,9 +80,65 @@ export async function registerWebPushSubscription(userID: string): Promise<void>
   if (error) throw error;
 }
 
+export async function unregisterWebPushSubscription(userID: string): Promise<void> {
+  if (!supabase) throw new Error("Supabase is not configured for this local Web build.");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    throw new Error("This browser does not have a Web Push subscription to remove.");
+  }
+
+  // `ready` never resolves when a browser has no active worker. Use the
+  // scoped lookup so disabling Push can always finish and clean up the server
+  // row, even after the worker was removed by the browser.
+  const registration = await navigator.serviceWorker.getRegistration("/");
+  const subscription = registration
+    ? await registration.pushManager.getSubscription()
+    : null;
+  if (subscription) {
+    const { error } = await supabase
+      .from("web_push_subscriptions")
+      .update({ is_active: false, last_seen_at: new Date().toISOString() })
+      .eq("user_id", userID)
+      .eq("endpoint", subscription.endpoint);
+    if (error) throw error;
+    await subscription.unsubscribe();
+    return;
+  }
+
+  const { error } = await supabase
+    .from("web_push_subscriptions")
+    .update({ is_active: false, last_seen_at: new Date().toISOString() })
+    .eq("user_id", userID)
+    .eq("is_active", true);
+  if (error) throw error;
+}
+
+export async function hasRegisteredWebPushSubscription(userID: string): Promise<boolean> {
+  if (!supabase) throw new Error("Supabase is not configured for this local Web build.");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+
+  const registration = await navigator.serviceWorker.getRegistration("/");
+  const subscription = registration
+    ? await registration.pushManager.getSubscription()
+    : null;
+  if (!subscription) return false;
+
+  const { data, error } = await supabase
+    .from("web_push_subscriptions")
+    .select("id")
+    .eq("user_id", userID)
+    .eq("endpoint", subscription.endpoint)
+    .eq("is_active", true)
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
+}
+
 export async function createCalendarFeedURL(): Promise<string> {
   if (!supabase) throw new Error("Supabase is not configured for this local Web build.");
-  const { data, error } = await supabase.rpc("create_web_calendar_feed_token");
+  const { data, error } = await withIntegrationTimeout(
+    supabase.rpc("create_web_calendar_feed_token"),
+    "The calendar feed request took too long. Try again.",
+  );
   if (error) throw error;
   if (typeof data !== "string" || !data) throw new Error("The calendar feed could not be created.");
   return `${supabaseConfiguration.url}/functions/v1/todo-calendar-feed?token=${encodeURIComponent(data)}`;
@@ -87,8 +146,39 @@ export async function createCalendarFeedURL(): Promise<string> {
 
 export async function revokeCalendarFeed(): Promise<void> {
   if (!supabase) throw new Error("Supabase is not configured for this local Web build.");
-  const { error } = await supabase.rpc("revoke_web_calendar_feed");
+  const { error } = await withIntegrationTimeout(
+    supabase.rpc("revoke_web_calendar_feed"),
+    "The calendar feed request took too long. Try again.",
+  );
   if (error) throw error;
+}
+
+export async function copyTextToClipboard(value: string): Promise<void> {
+  const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+  if (!clipboard || typeof clipboard.writeText !== "function") {
+    throw new Error("Calendar Feed URL Copy Failed");
+  }
+  await withIntegrationTimeout(
+    clipboard.writeText(value),
+    "Calendar Feed URL Copy Failed",
+    CLIPBOARD_TIMEOUT_MS,
+  );
+}
+
+function withIntegrationTimeout<T>(promise: PromiseLike<T>, message: string, timeoutMs = INTEGRATION_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timeoutID = window.setTimeout(() => reject(new Error(message)), timeoutMs);
+    Promise.resolve(promise).then(
+      (value) => {
+        window.clearTimeout(timeoutID);
+        resolve(value);
+      },
+      (error: unknown) => {
+        window.clearTimeout(timeoutID);
+        reject(error);
+      },
+    );
+  });
 }
 
 function decodeBase64URL(value: string): ArrayBuffer {

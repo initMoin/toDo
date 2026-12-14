@@ -4,6 +4,8 @@ import Link from "@/components/Link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/Icon";
+import { BrandText } from "@/components/BrandText";
+import { mergeConfirmedTodo } from "@/lib/mergeConfirmedTodo";
 import { AccountSetupCard } from "@/features/auth/AccountSetupCard";
 import { SignInCard } from "@/features/auth/SignInCard";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -11,7 +13,7 @@ import { LoadingCard, StateCard } from "@/components/StateCard";
 import type { RemoteSnapshot, TodoPresentation } from "@/lib/types";
 import { NewTodoComposer } from "@/features/todos/NewTodoComposer";
 import {
-  hasWebPlusAccess,
+  hasWebDataAccess,
   isVisibleActiveTodo,
   loadEntitlements,
   loadRemoteSnapshot,
@@ -33,11 +35,15 @@ type HomeState =
 type PreviewFilter = "due" | "time-sensitive" | "recent";
 
 export function Home() {
-  const { user, session, isLoading: authLoading, isConfigured, isResolved } = useAuth();
+  const { user, session, isLoading: authLoading, isRestoringSession, isConfigured, isResolved, webAccessState } = useAuth();
+  const refreshAccountID = isResolved && ["granted", "readOnly"].includes(webAccessState) ? user?.id : null;
   const [state, setState] = useState<HomeState>({ status: "idle" });
   const [retryKey, setRetryKey] = useState(0);
 
-  useEffect(() => subscribeToWebRefresh(() => setRetryKey((value) => value + 1)), []);
+  useEffect(() => {
+    if (!refreshAccountID) return;
+    return subscribeToWebRefresh(() => setRetryKey((value) => value + 1));
+  }, [refreshAccountID]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -51,7 +57,7 @@ export function Home() {
     void (async () => {
       try {
         const entitlements = await loadEntitlements();
-        if (!hasWebPlusAccess(entitlements)) {
+        if (!hasWebDataAccess(entitlements)) {
           if (isCurrent) setState({ status: "blocked" });
           return;
         }
@@ -85,7 +91,7 @@ export function Home() {
     );
   }
 
-  if (authLoading) {
+  if (isRestoringSession || (user && authLoading)) {
     return <div className="state-layout"><LoadingCard /></div>;
   }
 
@@ -125,6 +131,8 @@ export function Home() {
 }
 
 function ReadyHome({ snapshot, userID }: { snapshot: RemoteSnapshot; userID: string }) {
+  const { webAccessState } = useAuth();
+  const readOnly = webAccessState !== "granted";
   const router = useRouter();
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>("due");
   const [isComposerOpen, setIsComposerOpen] = useState(false);
@@ -158,19 +166,20 @@ function ReadyHome({ snapshot, userID }: { snapshot: RemoteSnapshot; userID: str
           <button
             className="home-new-button"
             type="button"
-            onClick={() => setIsComposerOpen(true)}
+            onClick={() => { if (!readOnly) setIsComposerOpen(true); }}
+            disabled={readOnly}
           >
             <span className="home-plus-mark" aria-hidden="true"><Icon name="plus" /></span>
-            New toDō
+            <BrandText>New toDō</BrandText>
           </button>
           <Link className="home-see-all-button" href="/todos">
             <Icon name="check" />
-            See all toDōs
+            <BrandText>See all toDōs</BrandText>
             <span className="home-count">{activeTodos.length}</span>
             <Icon name="arrow-right" />
           </Link>
         </div>
-        {isComposerOpen ? (
+        {isComposerOpen && !readOnly ? (
           <NewTodoComposer
             userID={userID}
             collabs={localSnapshot.collabs}
@@ -178,16 +187,7 @@ function ReadyHome({ snapshot, userID }: { snapshot: RemoteSnapshot; userID: str
             onCancel={() => setIsComposerOpen(false)}
             onCreated={(result) => {
               const isFirstTodo = activeTodos.length === 0;
-              setLocalSnapshot((current) => ({
-                ...current,
-                todos: [result.todo, ...current.todos],
-                nanoDos: [...result.nanoDos, ...current.nanoDos],
-                tags: [
-                  ...result.tags,
-                  ...current.tags.filter((tag) => !result.tags.some((item) => item.id === tag.id)),
-                ],
-                todoTags: [...result.todoTags, ...current.todoTags],
-              }));
+              setLocalSnapshot((current) => mergeConfirmedTodo(current, result));
               setIsComposerOpen(false);
               if (isFirstTodo) {
                 saveOnboardingStep("detail");

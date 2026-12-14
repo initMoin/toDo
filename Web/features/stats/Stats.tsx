@@ -7,7 +7,7 @@ import { SignInCard } from "@/features/auth/SignInCard";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { LoadingCard, StateCard } from "@/components/StateCard";
 import {
-  hasWebPlusAccess,
+  hasWebDataAccess,
   isTodoDueSoon,
   isTodoOverdue,
   isTodoTimeSensitive,
@@ -26,11 +26,15 @@ type StatsState =
   | { status: "error"; message: string };
 
 export function Stats() {
-  const { user, session, isLoading: authLoading, isConfigured, isResolved } = useAuth();
+  const { user, session, isLoading: authLoading, isConfigured, isResolved, webAccessState } = useAuth();
+  const refreshAccountID = isResolved && ["granted", "readOnly"].includes(webAccessState) ? user?.id : null;
   const [state, setState] = useState<StatsState>({ status: "idle" });
   const [retryKey, setRetryKey] = useState(0);
 
-  useEffect(() => subscribeToWebRefresh(() => setRetryKey((value) => value + 1)), []);
+  useEffect(() => {
+    if (!refreshAccountID) return;
+    return subscribeToWebRefresh(() => setRetryKey((value) => value + 1));
+  }, [refreshAccountID]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -44,7 +48,7 @@ export function Stats() {
     void (async () => {
       try {
         const entitlements = await loadEntitlements();
-        if (!hasWebPlusAccess(entitlements)) {
+        if (!hasWebDataAccess(entitlements)) {
           if (isCurrent) setState({ status: "blocked" });
           return;
         }

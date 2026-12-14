@@ -16,7 +16,7 @@ export function AboutView() {
 
       <p className="about-signature">shift beneath the view</p>
 
-      <div className="about-block" aria-labelledby="release-notes-title">
+      <div className="about-group" aria-labelledby="release-notes-title">
         <h2 className="about-plain-heading" id="release-notes-title">Release Notes</h2>
         <div className="about-release-preview">
           <div className="about-release-version">
@@ -39,18 +39,18 @@ export function AboutView() {
         </div>
       </div>
 
-      <div className="about-block" aria-labelledby="made-with-intention-title">
+      <div className="about-group" aria-labelledby="made-with-intention-title">
         <h2 className="about-plain-heading" id="made-with-intention-title">Made with Intention</h2>
         <div className="about-brand-links">
-          <a className="about-brand-card" href="https://iamshift.dev" target="_blank" rel="noreferrer" aria-label="moin.shift()">
-            <span className="about-external-mark"><Icon name="arrow-up-right" size={16} /></span>
+          <a className="about-brand-link" href="https://iamshift.dev" target="_blank" rel="noreferrer" aria-label="moin.shift()">
             <Image src="/brand/shift-logomark.png" width={50} height={50} alt="" />
             <strong>moin.shift()</strong>
-          </a>
-          <a className="about-brand-card" href="https://yourtodo.today" target="_blank" rel="noreferrer" aria-label="toDō today">
             <span className="about-external-mark"><Icon name="arrow-up-right" size={16} /></span>
+          </a>
+          <a className="about-brand-link" href="https://yourtodo.today" target="_blank" rel="noreferrer" aria-label="toDō today">
             <Image src="/brand/todo-today-logo.png" width={50} height={50} alt="" />
             <strong className="about-todo-brand">toDō today</strong>
+            <span className="about-external-mark"><Icon name="arrow-up-right" size={16} /></span>
           </a>
         </div>
         <a className="about-support-link" href="mailto:support@iamshift.dev">
@@ -59,7 +59,7 @@ export function AboutView() {
         </a>
       </div>
 
-      <div className="about-block" aria-labelledby="about-legal-title">
+      <div className="about-group" aria-labelledby="about-legal-title">
         <h2 className="about-plain-heading" id="about-legal-title">Legal</h2>
         <div className="about-legal-links">
           <a className="about-inline-link" href="/legal/privacy" target="_blank" rel="noreferrer">

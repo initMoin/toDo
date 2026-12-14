@@ -57,6 +57,47 @@ export type Collab = {
   owner_user_id?: string | null;
 };
 
+export type CollabMemberProfile = {
+  user_id: string;
+  username: string | null;
+  display_name: string | null;
+  avatar_path: string | null;
+  role: "owner" | "user" | string;
+  collab_id: string;
+  collab_name: string;
+};
+
+export type CollabInvitation = {
+  id: string;
+  collab_id: string;
+  inviter_user_id: string;
+  invitee_email: string;
+  invitee_user_id: string | null;
+  role: "user" | string;
+  status: "pending" | "accepted" | "declined" | "canceled" | "expired" | string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+  responded_at: string | null;
+};
+
+export type CollabInvitationDetails = {
+  invitation_id: string;
+  collab_id: string;
+  collab_name: string;
+  inviter_display_name: string | null;
+  inviter_username: string | null;
+  status: "pending" | string;
+  expires_at: string;
+};
+
+export type CollabAccess = {
+  accepted_outgoing_count: number;
+  outgoing_invitation_limit: number | null;
+  has_unlimited_collaboration: boolean;
+  can_send_invitation: boolean;
+};
+
 export type Entitlement = {
   account_id: string;
   entitlement_key: string;
@@ -94,6 +135,7 @@ export type TodoEditorDraft = {
   task: string;
   notes: string;
   due_at: string | null;
+  due_time_zone?: string | null;
   reminder_intent: "soft" | "due" | "timeSensitive";
   is_recurring: boolean;
   recurrence_unit: string | null;

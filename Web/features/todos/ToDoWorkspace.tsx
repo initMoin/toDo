@@ -4,6 +4,9 @@ import Link from "@/components/Link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/Icon";
+import { BrandText } from "@/components/BrandText";
+import { spokenBrandLabel } from "@/lib/spokenBrand";
+import { mergeConfirmedTodo } from "@/lib/mergeConfirmedTodo";
 import { SignInCard } from "@/features/auth/SignInCard";
 import { AccountSetupCard } from "@/features/auth/AccountSetupCard";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -11,7 +14,7 @@ import { StateCard, LoadingCard } from "@/components/StateCard";
 import type { RemoteSnapshot, TodoPresentation } from "@/lib/types";
 import type { TodoSaveResult } from "./data";
 import {
-  hasWebPlusAccess,
+  hasWebDataAccess,
   isVisibleActiveTodo,
   loadEntitlements,
   loadRemoteSnapshot,
@@ -58,6 +61,7 @@ export function ToDoWorkspace({
     isConfigured,
     isResolved,
     resolutionState,
+    webAccessState,
   } = useAuth();
   const [dataState, setDataState] = useState<DataState>({ status: "idle" });
   const [retryKey, setRetryKey] = useState(0);
@@ -71,6 +75,10 @@ export function ToDoWorkspace({
 
   async function handleCompletionChange(todoID: string, isDone: boolean) {
     if (updatingTodoID) return;
+    if (webAccessState !== "granted") {
+      setMutationError("Web is read-only until toDō+ access is restored.");
+      return;
+    }
 
     setUpdatingTodoID(todoID);
     setMutationError(null);
@@ -107,21 +115,16 @@ export function ToDoWorkspace({
   }, [initialSort]);
 
   useEffect(() => {
+    if (!user?.id || !isResolved || !["granted", "readOnly"].includes(webAccessState)) return;
     return subscribeToWebRefresh(() => setRetryKey((value) => value + 1));
-  }, []);
+  }, [isResolved, user?.id, webAccessState]);
 
   function handleTodoCreated(result: TodoSaveResult) {
     setDataState((current) => {
       if (current.status !== "ready") return current;
       return {
         status: "ready",
-        snapshot: {
-          ...current.snapshot,
-          todos: [result.todo, ...current.snapshot.todos],
-          nanoDos: [...result.nanoDos, ...current.snapshot.nanoDos],
-          tags: [...result.tags, ...current.snapshot.tags.filter((tag) => !result.tags.some((item) => item.id === tag.id))],
-          todoTags: [...result.todoTags, ...current.snapshot.todoTags],
-        },
+        snapshot: mergeConfirmedTodo(current.snapshot, result),
       };
     });
   }
@@ -138,7 +141,7 @@ export function ToDoWorkspace({
     void (async () => {
       try {
         const entitlements = await loadEntitlements();
-        if (!hasWebPlusAccess(entitlements)) {
+        if (!hasWebDataAccess(entitlements)) {
           if (isCurrent) setDataState({ status: "blocked" });
           return;
         }
@@ -257,6 +260,7 @@ export function ToDoWorkspace({
       sortReversed={preferences.sortReversed}
       updatingTodoID={updatingTodoID}
       mutationError={mutationError}
+      readOnly={webAccessState !== "granted"}
       onCompletionChange={handleCompletionChange}
       onTodoCreated={handleTodoCreated}
     />
@@ -276,6 +280,7 @@ function ReadyWorkspace({
   onGroup,
   updatingTodoID,
   mutationError,
+  readOnly,
   onCompletionChange,
   onTodoCreated,
 }: {
@@ -291,6 +296,7 @@ function ReadyWorkspace({
   onGroup: (value: Group) => void;
   updatingTodoID: string | null;
   mutationError: string | null;
+  readOnly: boolean;
   onCompletionChange: (todoID: string, isDone: boolean) => Promise<void>;
   onTodoCreated: (result: TodoSaveResult) => void;
 }) {
@@ -331,9 +337,9 @@ function ReadyWorkspace({
   return (
     <section className="workspace-shell" aria-labelledby="workspace-title">
       <div className="workspace-intro">
-        <h1 className="sr-only" id="workspace-title">Active toDōs</h1>
+        <h1 className="sr-only" id="workspace-title"><BrandText>Active toDōs</BrandText></h1>
         <div className="workspace-intro-actions">
-          <button className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} aria-label="Add a new toDō" title="Add a new toDō">
+          <button className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} disabled={readOnly} aria-label={spokenBrandLabel("Add a new toDō")} title={readOnly ? "Read-only Web access" : "Add a new toDō"}>
             <Icon name="plus" size={25} strokeWidth={2.2} />
           </button>
         </div>
@@ -344,7 +350,7 @@ function ReadyWorkspace({
         <span>{todos.length} active {todos.length === 1 ? "toDō" : "toDōs"}</span>
       </div>
 
-      {isComposerOpen && user ? (
+      {isComposerOpen && user && !readOnly ? (
         <NewTodoComposer
           userID={user.id}
           collabs={snapshot.collabs}
@@ -370,10 +376,10 @@ function ReadyWorkspace({
       ) : null}
 
       <section className="todo-utility-tray" aria-labelledby="todo-tools-title">
-        <h2 id="todo-tools-title" className="sr-only">toDō list tools</h2>
+        <h2 id="todo-tools-title" className="sr-only"><BrandText>toDō list tools</BrandText></h2>
         <div className="list-toolbar" role="search">
         <label className="search-control">
-          <span className="sr-only">Search toDōs, notes, tags, and NanoDos</span>
+          <span className="sr-only">Search to-dos, notes, tags, and NanoDos</span>
           <span className="search-symbol" aria-hidden="true"><Icon name="search" /></span>
           <input
             type="search"
@@ -406,7 +412,7 @@ function ReadyWorkspace({
           <label>
             <span className="toolbar-label"><Icon name="task-list" size={14} /> Order</span>
             <select value={sort} onChange={(event) => onSort(event.target.value as Sort)}>
-              <option value="position">toDō order</option>
+              <option value="position" aria-label={spokenBrandLabel("toDō order")}>toDō order</option>
               <option value="due">Due date</option>
               <option value="newest">Newest first</option>
             </select>
@@ -442,14 +448,15 @@ function ReadyWorkspace({
         <EmptyToDoState
           hasSearch={Boolean(search || filter !== "all")}
           filter={filter}
-          onNewTodo={() => setIsComposerOpen(true)}
+          onNewTodo={readOnly ? () => {} : () => setIsComposerOpen(true)}
+          readOnly={readOnly}
           onReset={() => {
             onSearch("");
             onFilter("all");
           }}
         />
       ) : (
-        <div className="todo-list" aria-label="Active toDōs">
+        <div className="todo-list" aria-label={spokenBrandLabel("Active toDōs")}>
           {groups.map(([title, groupTodos]) => (
             <section className="todo-group" key={title}>
               {group !== "none" ? <h2 className="todo-group-title">{title}</h2> : null}
@@ -460,6 +467,7 @@ function ReadyWorkspace({
                     todo={todo}
                     isUpdating={updatingTodoID === todo.id}
                     onComplete={() => void onCompletionChange(todo.id, true)}
+                    readOnly={readOnly}
                   />
                 ))}
               </div>
@@ -476,10 +484,12 @@ function ToDoRow({
   todo,
   isUpdating,
   onComplete,
+  readOnly,
 }: {
   todo: TodoPresentation;
   isUpdating: boolean;
   onComplete: () => void;
+  readOnly: boolean;
 }) {
   return (
     <div className={`todo-row${isOverdue(todo) ? " todo-row-overdue" : ""}`}>
@@ -487,7 +497,7 @@ function ToDoRow({
         className="todo-complete-button"
         type="button"
         onClick={onComplete}
-        disabled={isUpdating}
+        disabled={isUpdating || readOnly}
         aria-label={isUpdating ? `Completing ${todo.task}` : `Complete ${todo.task}`}
         aria-busy={isUpdating}
       >
@@ -522,11 +532,13 @@ function EmptyToDoState({
   filter,
   onNewTodo,
   onReset,
+  readOnly,
 }: {
   hasSearch: boolean;
   filter: Filter;
   onNewTodo: () => void;
   onReset: () => void;
+  readOnly: boolean;
 }) {
   const filterLabel = filter === "due" ? "Due soon" : filter === "time-sensitive" ? "Time-sensitive" : filter === "collab" ? "Collabs" : "this view";
 
@@ -534,9 +546,9 @@ function EmptyToDoState({
     <section className="empty-state" aria-live="polite">
       <span className="empty-symbol" aria-hidden="true"><Icon name="plus" /></span>
       <h2>{hasSearch ? `No toDōs match ${filterLabel}.` : "Start with your first toDō."}</h2>
-      <p>{hasSearch ? "Clear the current view or capture a fresh one." : "Capture it first; add details when you need them."}</p>
+      {hasSearch ? <p>Clear the current view or capture a fresh one.</p> : null}
       <div className="empty-state-actions">
-        <button className="home-new-button" type="button" onClick={onNewTodo}><Icon name="plus" /> New toDō</button>
+        <button className="home-new-button" type="button" onClick={onNewTodo} disabled={readOnly} title={readOnly ? "Read-only Web access" : "New toDō"}><Icon name="plus" /> <BrandText>New toDō</BrandText></button>
         {hasSearch ? <button className="secondary-button" type="button" onClick={onReset}>Clear view</button> : null}
       </div>
     </section>

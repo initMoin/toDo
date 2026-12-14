@@ -1,6 +1,12 @@
 import { supabase } from "@/lib/supabase";
+import { normalizeTodoSchedule } from "@/lib/todoSchedule";
+import { validateProfileImagePath } from "@/lib/profileImages";
 import type {
   Collab,
+  CollabInvitation,
+  CollabInvitationDetails,
+  CollabAccess,
+  CollabMemberProfile,
   Entitlement,
   NanoDo,
   RemoteSnapshot,
@@ -10,6 +16,8 @@ import type {
   TodoPresentation,
   TodoTag,
 } from "@/lib/types";
+export { hasWebDataAccess, hasWebPlusAccess, resolveWebEntitlementState } from "@/lib/webEntitlements";
+export type { WebEntitlementState } from "@/lib/webEntitlements";
 
 const TODO_COLUMNS = [
   "id",
@@ -86,14 +94,6 @@ export async function loadEntitlements(): Promise<Entitlement[]> {
   return (data ?? []) as Entitlement[];
 }
 
-export function hasWebPlusAccess(entitlements: Entitlement[]) {
-  return entitlements.some(
-    (entitlement) =>
-      ["todo_plus", "legacy_3_1"].includes(entitlement.entitlement_key) &&
-      ["active", "grace"].includes(entitlement.status) &&
-      entitlement.access_mode === "full",
-  );
-}
 
 export async function loadRemoteSnapshot(): Promise<RemoteSnapshot> {
   if (!supabase) {
@@ -176,21 +176,172 @@ export async function createCollab(name: string, ownerUserID: string): Promise<C
     throw new Error("Give this Collab a name.");
   }
 
-  const { data, error } = await supabase
+  const collabID = crypto.randomUUID();
+  const { error } = await supabase
     .from("collabs")
-    .insert({ name: normalizedName, owner_user_id: ownerUserID })
+    .insert({ id: collabID, name: normalizedName, owner_user_id: ownerUserID });
+  if (error) throw error;
+  const { data, error: readError } = await supabase
+    .from("collabs")
     .select("id,name,owner_user_id")
+    .eq("id", collabID)
+    .eq("owner_user_id", ownerUserID)
     .single();
 
-  if (error) {
-    throw error;
-  }
-
-  if (!data) {
-    throw new Error("The Collab could not be created.");
+  if (readError || !data) {
+    throw new Error("The Collab was created but could not be reloaded. Reload this view before trying again.");
   }
 
   return data as Collab;
+}
+
+export async function updateCollab(collabID: string, name: string): Promise<Collab> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const normalizedName = name.trim();
+  if (!normalizedName) throw new Error("Give this Collab a name.");
+  const { data, error } = await supabase
+    .from("collabs")
+    .update({ name: normalizedName })
+    .eq("id", collabID)
+    .select("id,name,owner_user_id")
+    .single();
+  if (error) throw error;
+  if (!data) throw new Error("The Collab could not be renamed.");
+  return data as Collab;
+}
+
+export async function deleteCollab(collabID: string): Promise<void> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { error } = await supabase.from("collabs").delete().eq("id", collabID);
+  if (error) throw error;
+}
+
+export async function loadCollabMembers(collabID: string): Promise<CollabMemberProfile[]> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+
+  const { data, error } = await supabase.rpc("collab_user_profiles_for_collab", {
+    target_collab_id: collabID,
+    result_limit: 100,
+    result_offset: 0,
+  });
+  if (error) throw error;
+  return ((data ?? []) as CollabMemberProfile[]).map((member) => ({
+    user_id: member.user_id,
+    username: member.username,
+    display_name: member.display_name,
+    avatar_path: validateProfileImagePath(member.user_id, member.avatar_path),
+    role: member.role,
+    collab_id: member.collab_id,
+    collab_name: member.collab_name,
+  }));
+}
+
+export async function loadCollabInvitations(): Promise<CollabInvitation[]> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+
+  const { data, error } = await supabase
+    .from("collab_invitations")
+    .select("id,collab_id,inviter_user_id,invitee_email,invitee_user_id,role,status,created_at,updated_at,expires_at,responded_at")
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  return (data ?? []) as CollabInvitation[];
+}
+
+export async function loadCollabInvitationDetails(invitationID: string): Promise<CollabInvitationDetails> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("collab_invitation_details", {
+    target_invitation_id: invitationID,
+  });
+  if (error) throw error;
+  const detail = Array.isArray(data) ? data[0] : data;
+  if (!detail) throw new Error("Invitation not found.");
+  return detail as CollabInvitationDetails;
+}
+
+export async function loadCollaborationAccess(): Promise<CollabAccess> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("current_collaboration_access");
+  if (error) throw error;
+  const access = Array.isArray(data) ? data[0] : data;
+  if (!access) throw new Error("Collaboration access could not be loaded.");
+  return access as CollabAccess;
+}
+
+export async function sendCollabInvitation(collabID: string, email: string): Promise<CollabInvitation> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("send_collab_invitation", {
+    target_collab_id: collabID,
+    target_email: email.trim().toLowerCase(),
+  });
+  if (error) throw error;
+  if (!data) throw new Error("The invitation could not be sent.");
+  return data as CollabInvitation;
+}
+
+export async function acceptCollabInvitation(invitationID: string): Promise<CollabInvitation> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("accept_collab_invitation", { target_invitation_id: invitationID });
+  if (error) throw error;
+  if (!data) throw new Error("The invitation could not be accepted.");
+  return data as CollabInvitation;
+}
+
+export async function declineCollabInvitation(invitationID: string): Promise<CollabInvitation> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("decline_collab_invitation", { target_invitation_id: invitationID });
+  if (error) throw error;
+  if (!data) throw new Error("The invitation could not be declined.");
+  return data as CollabInvitation;
+}
+
+export async function cancelCollabInvitation(invitationID: string): Promise<CollabInvitation> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { data, error } = await supabase.rpc("cancel_collab_invitation", { target_invitation_id: invitationID });
+  if (error) throw error;
+  if (!data) throw new Error("The invitation could not be cancelled.");
+  return data as CollabInvitation;
+}
+
+export async function removeCollabUser(collabID: string, userID: string): Promise<void> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { error } = await supabase.rpc("remove_collab_user", {
+    target_collab_id: collabID,
+    target_user_id: userID,
+  });
+  if (error) throw error;
+}
+
+export async function leaveCollab(collabID: string): Promise<void> {
+  if (!supabase) {
+    throw new Error("Supabase is not configured for this local Web build.");
+  }
+  const { error } = await supabase
+    .from("collab_users")
+    .delete()
+    .eq("collab_id", collabID);
+  if (error) throw error;
 }
 
 export async function updateTodoCompletion(todoId: string, isDone: boolean): Promise<Todo> {
@@ -263,14 +414,19 @@ export async function createTag(name: string, userID: string): Promise<Tag> {
   const normalizedName = name.trim();
   if (!normalizedName) throw new Error("Give this tag a name.");
 
-  const { data, error } = await supabase
+  const tagID = crypto.randomUUID();
+  const { error } = await supabase
     .from("tags")
-    .insert({ name: normalizedName, user_id: userID, is_default: false })
+    .insert({ id: tagID, name: normalizedName, user_id: userID, is_default: false });
+  if (error) throw error;
+  const { data, error: readError } = await supabase
+    .from("tags")
     .select("id,user_id,name,is_default,created_at,updated_at")
+    .eq("id", tagID)
+    .eq("user_id", userID)
     .single();
 
-  if (error) throw error;
-  if (!data) throw new Error("The tag could not be created.");
+  if (readError || !data) throw new Error("The tag was created but could not be reloaded. Reload this view before trying again.");
   return data as Tag;
 }
 
@@ -294,36 +450,36 @@ export async function createTodo(
   const normalizedDraft = typeof draft === "string"
     ? defaultTodoDraft(draft)
     : normalizeTodoDraft(draft);
+  const todoID = crypto.randomUUID();
 
-  const { data, error } = await supabase
+  // The SELECT policy resolves access through the persisted row. A separate
+  // read gives it visibility of the insert without changing authorization.
+  const { error } = await supabase
     .from("todos")
     .insert({
+      id: todoID,
       user_id: userID,
       task: normalizedDraft.task,
       notes: normalizedDraft.notes,
       is_done: false,
       lifecycle_state: "active",
-      due_at: normalizedDraft.due_at,
       reminder_intent: normalizedDraft.reminder_intent,
-      is_recurring: normalizedDraft.is_recurring,
-      recurrence_unit: normalizedDraft.is_recurring ? normalizedDraft.recurrence_unit : null,
-      recurrence_interval: normalizedDraft.is_recurring ? normalizedDraft.recurrence_interval : null,
-      recurrence_mode: normalizedDraft.is_recurring ? normalizedDraft.recurrence_mode : null,
-      recurrence_count: normalizedDraft.is_recurring && normalizedDraft.recurrence_mode === "finite"
-        ? normalizedDraft.recurrence_count
-        : null,
+      ...normalizeTodoSchedule(normalizedDraft),
       complete_when_all_nanodos_done: normalizedDraft.complete_when_all_nanodos_done,
       collab_id: normalizedDraft.collab_id,
-    })
-    .select(TODO_COLUMNS)
-    .single();
+    });
 
   if (error) {
     throw error;
   }
 
-  if (!data) {
-    throw new Error("The new toDō could not be saved.");
+  const { data, error: readError } = await supabase.from("todos")
+    .select(TODO_COLUMNS)
+    .eq("id", todoID)
+    .eq("user_id", userID)
+    .single();
+  if (readError || !data) {
+    throw asPartialTodoSaveError(readError ?? new Error("The saved toDō could not be reloaded."));
   }
 
   try {
@@ -347,15 +503,8 @@ export async function updateTodoDetails(
     .update({
       task: normalizedDraft.task,
       notes: normalizedDraft.notes,
-      due_at: normalizedDraft.due_at,
       reminder_intent: normalizedDraft.reminder_intent,
-      is_recurring: normalizedDraft.is_recurring,
-      recurrence_unit: normalizedDraft.is_recurring ? normalizedDraft.recurrence_unit : null,
-      recurrence_interval: normalizedDraft.is_recurring ? normalizedDraft.recurrence_interval : null,
-      recurrence_mode: normalizedDraft.is_recurring ? normalizedDraft.recurrence_mode : null,
-      recurrence_count: normalizedDraft.is_recurring && normalizedDraft.recurrence_mode === "finite"
-        ? normalizedDraft.recurrence_count
-        : null,
+      ...normalizeTodoSchedule(normalizedDraft),
       complete_when_all_nanodos_done: normalizedDraft.complete_when_all_nanodos_done,
       collab_id: normalizedDraft.collab_id,
     })
@@ -480,20 +629,12 @@ function normalizeTodoDraft(draft: TodoEditorDraft): TodoEditorDraft {
   const task = draft.task.trim();
   if (!task) throw new Error("Give this toDō a task.");
 
-  const isRecurring = Boolean(draft.is_recurring);
   return {
     ...draft,
     task,
     notes: draft.notes.trim(),
-    due_at: draft.due_at || null,
     reminder_intent: draft.due_at ? draft.reminder_intent : "soft",
-    is_recurring: isRecurring,
-    recurrence_unit: isRecurring ? draft.recurrence_unit ?? "days" : null,
-    recurrence_interval: isRecurring ? Math.max(1, draft.recurrence_interval ?? 1) : null,
-    recurrence_mode: isRecurring ? draft.recurrence_mode ?? "continuous" : null,
-    recurrence_count: isRecurring && draft.recurrence_mode === "finite"
-      ? Math.max(1, draft.recurrence_count ?? 1)
-      : null,
+    ...normalizeTodoSchedule(draft),
     tags: [...new Set(draft.tags.map((tag) => tag.trim()).filter(Boolean))],
     nanoDos: draft.nanoDos.map((nanoDo) => ({
       ...nanoDo,

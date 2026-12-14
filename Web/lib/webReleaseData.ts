@@ -14,6 +14,9 @@ export const webReleases: WebRelease[] = [
       "Added ToDo creation and editing with notes, due dates, reminder intent, recurrence, Tags, NanoDos, and basic Collab assignment.",
       "Added completion, reopening, archive, trash, restore, permanent deletion, JSON export, reset, and account-deletion controls.",
       "Added Account/Profile, Settings subviews, onboarding, Web Push registration controls, and private calendar-feed controls.",
+      "Added read-only entitlement grace, paused access handling, and realtime invalidation with authoritative refetching.",
+      "Added Collab membership management with invitations, protected invitation links, member removal, leaving, rename, deletion, and account limits.",
+      "Added the native-app-to-Web authentication handoff route and one-time Supabase exchange contract.",
     ],
   },
 ];

@@ -20,10 +20,11 @@ export function AccountView({ fromSettings = false }: { fromSettings?: boolean }
     isConfigured,
     isResolved,
     profileUsername,
-    profileAvatarURL,
+    profileAvatarPath,
     continueWithAuthenticatedAccount,
     signOut,
     error: authError,
+    webAccessState,
   } = useAuth();
 
   if (!isConfigured) {
@@ -45,7 +46,7 @@ export function AccountView({ fromSettings = false }: { fromSettings?: boolean }
     <section className="account-shell" aria-labelledby="account-title">
       <h1 className="sr-only" id="account-title">account</h1>
       <div className="account-content">
-        <AccountSummary username={username} avatarURL={profileAvatarURL} fromSettings={fromSettings} />
+        <AccountSummary username={username} ownerID={user.id} avatarPath={profileAvatarPath} fromSettings={fromSettings} />
 
         <ProviderMethodsCard
           connectedProviders={new Set((user.identities ?? []).map((identity) => identity.provider))}
@@ -53,7 +54,7 @@ export function AccountView({ fromSettings = false }: { fromSettings?: boolean }
 
         <AccountSecurityCard />
 
-        <CollabsSection userID={user.id} />
+        <CollabsSection userID={user.id} readOnly={webAccessState !== "granted"} />
 
         <section className="account-section" aria-labelledby="account-actions-title">
           <h2 className="account-section-title" id="account-actions-title">Account Actions</h2>
@@ -80,12 +81,12 @@ export function AccountView({ fromSettings = false }: { fromSettings?: boolean }
   );
 }
 
-function AccountSummary({ username, avatarURL, fromSettings }: { username: string; avatarURL: string | null; fromSettings: boolean }) {
+function AccountSummary({ username, ownerID, avatarPath, fromSettings }: { username: string; ownerID: string; avatarPath: string | null; fromSettings: boolean }) {
   return (
     <section className="account-section" aria-labelledby="account-summary-title">
       <h2 className="sr-only" id="account-summary-title">Account summary</h2>
       <Link className="account-section-card account-summary-card account-summary-link" href={fromSettings ? "/account/profile?from=settings" : "/account/profile"}>
-        <ProfileAvatar username={username} avatarURL={avatarURL} size={46} />
+        <ProfileAvatar username={username} ownerID={ownerID} avatarPath={avatarPath} size={46} />
         <div>
           <strong>@{username}</strong>
           <span>toDō account</span>
@@ -96,7 +97,7 @@ function AccountSummary({ username, avatarURL, fromSettings }: { username: strin
   );
 }
 
-function CollabsSection({ userID }: { userID: string }) {
+function CollabsSection({ userID, readOnly }: { userID: string; readOnly: boolean }) {
   const [collabs, setCollabs] = useState<Collab[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isCreateFormOpen, setIsCreateFormOpen] = useState(false);
@@ -142,9 +143,14 @@ function CollabsSection({ userID }: { userID: string }) {
     <section className="account-section" aria-labelledby="account-collabs-title">
       <div className="account-section-heading">
         <h2 className="account-section-title" id="account-collabs-title">Collabs</h2>
-        <button className="account-section-action" type="button" onClick={() => setIsCreateFormOpen((current) => !current)} aria-expanded={isCreateFormOpen}>
-          <Icon name="plus" size={16} /> New Collab
-        </button>
+        <div className="account-section-actions">
+          <button className="account-section-action" type="button" onClick={() => setIsCreateFormOpen((current) => !current)} aria-expanded={isCreateFormOpen} disabled={readOnly} title={readOnly ? "Read-only Web access" : "New Collab"}>
+            <Icon name="plus" size={16} /> New Collab
+          </button>
+          <Link className="account-section-action account-section-action-secondary" href="/account/collabs">
+            <Icon name="arrow-right" size={16} /> Manage
+          </Link>
+        </div>
       </div>
       <div className="account-section-card account-collabs-card">
         {isLoading ? <p className="account-muted">Loading Collabs…</p> : null}
@@ -164,7 +170,7 @@ function CollabsSection({ userID }: { userID: string }) {
             <label htmlFor="new-collab-name">Collab Name</label>
             <div>
               <input id="new-collab-name" value={newCollabName} onChange={(event) => setNewCollabName(event.target.value)} autoComplete="off" maxLength={80} required />
-              <button className="secondary-button" type="submit" disabled={!newCollabName.trim() || isSubmitting}>
+              <button className="secondary-button" type="submit" disabled={readOnly || !newCollabName.trim() || isSubmitting}>
                 <Icon name="plus" size={15} /> {isSubmitting ? "Creating…" : "Create"}
               </button>
             </div>

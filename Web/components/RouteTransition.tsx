@@ -44,7 +44,7 @@ export function RouteTransition({ children }: { children: ReactNode }) {
 
 function routeDepth(pathname: string) {
   if (pathname === "/") return 0;
-  if (/^\/todos\/[^/]+/.test(pathname) || pathname === "/account/profile" || pathname.startsWith("/settings/")) {
+  if (/^\/todos\/[^/]+/.test(pathname) || pathname === "/account/profile" || pathname === "/account/collabs" || pathname.startsWith("/settings/")) {
     return 2;
   }
   return 1;

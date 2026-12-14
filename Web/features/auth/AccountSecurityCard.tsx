@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/Icon";
-import { supabase } from "@/lib/supabase";
+import { supabase, supabaseConfiguration } from "@/lib/supabase";
 import { useAuth } from "./AuthProvider";
 
 type WebPasskey = {
@@ -13,23 +13,39 @@ type WebPasskey = {
 
 export function AccountSecurityCard() {
   const { user, mfaFactors, mfaAssuranceLevel, error: authError } = useAuth();
-  const [passkeys, setPasskeys] = useState<WebPasskey[] | null>(null);
+  const [passkeyStatus, setPasskeyStatus] = useState<{ userID: string; enabled: boolean | null; items: WebPasskey[] | null } | null>(null);
+  const currentStatus = passkeyStatus?.userID === user?.id ? passkeyStatus : null;
+  const passkeys = currentStatus?.items ?? null;
   const emailVerified = Boolean(user?.email_confirmed_at);
 
   useEffect(() => {
     let isCurrent = true;
     if (!supabase || !user) return () => { isCurrent = false; };
-
-    void supabase.auth.passkey.list()
-      .then(({ data, error }) => {
-        if (!isCurrent || error) return;
-        setPasskeys(data ?? []);
-      })
-      .catch(() => {
-        if (isCurrent) setPasskeys(null);
+    const client = supabase;
+    const userID = user.id;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    void (async () => {
+      // Auth settings are public capabilities. Do not probe an unavailable
+      // account endpoint or infer server support from the installed SDK.
+      const response = await fetch(`${supabaseConfiguration.url}/auth/v1/settings`, {
+        headers: { apikey: supabaseConfiguration.publishableKey },
+        cache: "no-store", redirect: "error", signal: controller.signal,
       });
+      if (!response.ok) throw new Error("Auth capabilities unavailable.");
+      const settings: { passkeys_enabled?: unknown } = await response.json();
+      if (!isCurrent) return;
+      if (settings.passkeys_enabled !== true) {
+        setPasskeyStatus({ userID, enabled: settings.passkeys_enabled === false ? false : null, items: null });
+        return;
+      }
+      const { data, error } = await client.auth.passkey.list();
+      if (isCurrent) setPasskeyStatus({ userID, enabled: true, items: error ? null : data ?? [] });
+    })().catch(() => {
+      if (isCurrent) setPasskeyStatus({ userID, enabled: null, items: null });
+    }).finally(() => clearTimeout(timeout));
 
-    return () => { isCurrent = false; };
+    return () => { isCurrent = false; clearTimeout(timeout); controller.abort(); };
   }, [user]);
 
   return (
@@ -48,7 +64,7 @@ export function AccountSecurityCard() {
         <StatusRow
           icon="key"
           title="Passkeys"
-          detail={passkeys === null ? "Available on supported devices" : passkeys.length ? `${passkeys.length} connected` : "Not set up"}
+          detail={!currentStatus ? "Checking…" : currentStatus.enabled === false ? "Not available" : passkeys === null ? "Status unavailable" : passkeys.length ? `${passkeys.length} connected` : "Not set up"}
           complete={Boolean(passkeys?.length)}
         />
         {passkeys?.length ? (
@@ -64,7 +80,7 @@ export function AccountSecurityCard() {
             ))}
           </ul>
         ) : null}
-        <StatusRow icon="lock" title="Password" detail={emailVerified ? "Configured" : "Verification required"} complete={emailVerified} />
+        <StatusRow icon="lock" title="Password" detail="Managed in native apps" complete={false} />
         {authError && !authError.includes("VITE_SUPABASE") ? <p className="account-issue" role="alert">{authError}</p> : null}
       </div>
     </section>

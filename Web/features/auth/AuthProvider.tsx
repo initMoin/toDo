@@ -11,9 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import type { User } from "@supabase/supabase-js";
+import { EMAIL_CODE_LENGTH, isValidEmailCode } from "@/lib/emailCode";
 import {
+  accountAdmission,
   supabase,
   supabaseConfigurationIssue,
+  supabaseConfiguration,
+  passwordSessionValidation,
   type WebProvider,
   type WebSession,
 } from "@/lib/supabase";
@@ -21,13 +25,25 @@ import {
   isRecentVerification,
   latestSecondFactorTimestamp,
 } from "@/lib/authAssurance";
-import { hasWebPlusAccess, loadEntitlements } from "@/features/todos/data";
+import { loadEntitlements } from "@/features/todos/data";
+import { resolveWebEntitlementState } from "@/lib/webEntitlements";
+import { requestPasswordSession } from "@/lib/passwordSignIn";
+import {
+  createPrivateProfileImageCache,
+  PROFILE_FIELDS,
+  savePrivateProfileImage,
+  validateProfileImagePath,
+  type PrivateProfileImageCache,
+  type ProfileImageScope,
+  type ProfileRecord,
+} from "@/lib/profileImages";
 
 type AuthContextValue = {
   user: User | null;
   session: WebSession | null;
   profileUsername: string | null;
-  profileAvatarURL: string | null;
+  profileAvatarPath: string | null;
+  profileImageCache: PrivateProfileImageCache;
   accountSetupVersion: number | null;
   mfaFactors: WebMFAFactor[];
   mfaAssuranceLevel: "aal1" | "aal2" | null;
@@ -35,6 +51,7 @@ type AuthContextValue = {
   isResolved: boolean;
   webAccessState: WebAccessState;
   isLoading: boolean;
+  isRestoringSession: boolean;
   isConfigured: boolean;
   error: string | null;
   signIn: (
@@ -55,31 +72,31 @@ type AuthContextValue = {
   ) => Promise<boolean>;
   signInWithPassword: (
     expectedUsername: string,
-    email: string,
     password: string,
+    totpCode: string,
   ) => Promise<boolean>;
-  setPassword: (password: string, nonce?: string) => Promise<PasswordUpdateResult>;
+  cancelPasswordSignIn: () => void;
   signInWithPasskey: (expectedUsername: string) => Promise<boolean>;
-  registerPasskey: () => Promise<boolean>;
-  enrollTOTP: () => Promise<WebTOTPEnrollment | null>;
   verifyMFA: (factorID: string, code: string) => Promise<boolean>;
-  unenrollMFA: (factorID: string) => Promise<boolean>;
   requireAAL2: (action: string, requireEnrollment?: boolean) => Promise<boolean>;
   completeAccountSetup: (username: string) => Promise<boolean>;
   continueWithAuthenticatedAccount: () => Promise<boolean>;
   saveProfileImage: (image: Blob) => Promise<boolean>;
-  connectProvider: (provider: WebProvider) => Promise<void>;
   signOut: () => Promise<void>;
+  retryAccountResolution: () => Promise<void>;
 };
 
 export type AccountAuthenticationIntent = "createAccount" | "signIn" | "restoreSession";
-export type WebAccessState = "unknown" | "checking" | "granted" | "denied" | "error";
+export type WebAccessState = "unknown" | "checking" | "granted" | "readOnly" | "paused" | "denied" | "error";
 export type AccountResolutionState =
   | "signedOut"
   | "resolving"
   | "needsUsername"
   | "migrationRequired"
   | "mfaRequired"
+  | "recoveryRequired"
+  | "reauthenticationRequired"
+  | "securityUnavailable"
   | "accountMismatch"
   | "resolved";
 
@@ -89,21 +106,9 @@ export type WebMFAFactor = {
   status: "verified";
 };
 
-export type WebTOTPEnrollment = {
-  factorID: string;
-  secret: string;
-  qrCode: string;
-  uri: string;
-};
 
-export type PasswordUpdateResult = "saved" | "verificationRequired" | "failed";
-
-type ProfileResolutionRecord = {
-  id: string;
-  username: string | null;
-  avatar_url: string | null;
-  account_setup_version: number | null;
-};
+type ProfileResolutionRecord = ProfileRecord;
+type PasswordInstallation = { token: string; accountID: string; generation: number; cancelled: boolean; accepted: boolean };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const pendingLinkAccountStorageKey = "todo.pendingLinkAccountID";
@@ -113,18 +118,46 @@ const AUTH_REQUEST_TIMEOUT_MS = 8000;
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<WebSession | null>(null);
   const [profile, setProfile] = useState<ProfileResolutionRecord | null>(null);
+  const [profileImageCache] = useState(() => createPrivateProfileImageCache(supabase));
   const [resolutionState, setResolutionState] = useState<AccountResolutionState>("signedOut");
   const [mfaFactors, setMfaFactors] = useState<WebMFAFactor[]>([]);
   const [mfaAssuranceLevel, setMfaAssuranceLevel] = useState<"aal1" | "aal2" | null>(null);
   const [webAccessState, setWebAccessState] = useState<WebAccessState>("unknown");
   const [isLoading, setIsLoading] = useState(Boolean(supabase));
+  const [isRestoringSession, setIsRestoringSession] = useState(Boolean(supabase));
   const [error, setError] = useState<string | null>(null);
   const pendingIntent = useRef<AccountAuthenticationIntent>("restoreSession");
   const pendingExpectedUsername = useRef<string | null>(null);
   const pendingLinkAccountID = useRef<string | null>(null);
   const resolutionRequestID = useRef(0);
+  const profileImageSaveID = useRef(0);
+  const profileImageSavePending = useRef<ProfileImageScope | null>(null);
+  const passwordRequest = useRef<AbortController | null>(null);
+  const passwordInstallation = useRef<PasswordInstallation | null>(null);
+  const cancelPasswordSignIn = useCallback(() => {
+    passwordRequest.current?.abort();
+    passwordRequest.current = null;
+    if (passwordInstallation.current && !passwordInstallation.current.accepted) {
+      passwordInstallation.current.cancelled = true;
+      pendingIntent.current = "restoreSession";
+      pendingExpectedUsername.current = null;
+      clearPendingAuthentication();
+    }
+  }, []);
 
-  const refreshMFAState = useCallback(async () => {
+  useEffect(() => accountAdmission.subscribe((decision) => {
+    resolutionRequestID.current += 1;
+    profileImageCache.invalidate();
+    setProfile(null);
+    setMfaFactors([]);
+    setMfaAssuranceLevel(null);
+    setWebAccessState("unknown");
+    setResolutionState(decision === "locked" ? "recoveryRequired" : decision === "reauthenticate" ? "reauthenticationRequired" : "securityUnavailable");
+    setError(null);
+    setIsLoading(false);
+  }), [profileImageCache]);
+
+  const refreshMFAState = useCallback(async (requestID = resolutionRequestID.current) => {
     if (!supabase) {
       return { factors: [] as WebMFAFactor[], currentLevel: null, nextLevel: null, verifiedAt: null };
     }
@@ -152,25 +185,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const verifiedAt = latestSecondFactorTimestamp(
       assuranceResult.data.currentAuthenticationMethods,
     );
-    setMfaFactors(factors);
-    setMfaAssuranceLevel(currentLevel);
+    if (requestID === resolutionRequestID.current) {
+      setMfaFactors(factors);
+      setMfaAssuranceLevel(currentLevel);
+    }
     return { factors, currentLevel, nextLevel, verifiedAt };
   }, []);
 
-  const refreshWebAccess = useCallback(async (): Promise<WebAccessState> => {
+  const entitlementRefreshID = useRef(0);
+  const refreshWebAccess = useCallback(async (requestID: number, background = false): Promise<WebAccessState> => {
+    if (requestID !== resolutionRequestID.current) return "unknown";
+    const refreshID = ++entitlementRefreshID.current;
     if (!supabase) {
       setWebAccessState("error");
       return "error";
     }
 
-    setWebAccessState("checking");
+    if (!background) setWebAccessState("checking");
     try {
       const entitlements = await loadEntitlements();
-      const nextState: WebAccessState = hasWebPlusAccess(entitlements) ? "granted" : "denied";
+      if (requestID !== resolutionRequestID.current || refreshID !== entitlementRefreshID.current) return "unknown";
+      const entitlementState = resolveWebEntitlementState(entitlements);
+      const nextState: WebAccessState = entitlementState;
       setWebAccessState(nextState);
       return nextState;
     } catch {
-      setWebAccessState("error");
+      if (requestID === resolutionRequestID.current && refreshID === entitlementRefreshID.current) setWebAccessState("error");
       return "error";
     }
   }, []);
@@ -182,6 +222,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       expectedUsername: string | null = null,
     ) => {
       const requestID = ++resolutionRequestID.current;
+      accountAdmission.invalidate();
+      profileImageCache.setAccount(nextSession?.user.id ?? null);
       if (!nextSession || !supabase) {
         setProfile(null);
         setMfaFactors([]);
@@ -202,6 +244,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         //await supabase.auth.signOut();
         await supabase.auth.signOut({ scope: "local" });
         setSession(null);
+        profileImageCache.setAccount(null);
         setProfile(null);
         setResolutionState("accountMismatch");
         setError("That sign-in method belongs to another toDō account. Nothing was linked.");
@@ -214,24 +257,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       setResolutionState("resolving");
+      setIsLoading(true);
       setProfile(null);
+      setWebAccessState("unknown");
 
       try {
-        const mfaState = await refreshMFAState();
+        const admissionScope = accountAdmission.begin(nextSession.user.id, nextSession.access_token);
+        const decision = await accountAdmission.check(admissionScope);
+        if (requestID !== resolutionRequestID.current || decision !== "clear") return;
+        const mfaState = await refreshMFAState(requestID);
         if (requestID !== resolutionRequestID.current) return;
         if (
           mfaState.factors.length > 0 &&
-          mfaState.currentLevel !== "aal2" &&
-          mfaState.nextLevel === "aal2"
+          mfaState.currentLevel !== "aal2"
         ) {
+          profileImageCache.invalidate();
           setResolutionState("mfaRequired");
           setError(null);
           setIsLoading(false);
           return;
         }
+        accountAdmission.allow(admissionScope);
       } catch (mfaError) {
         if (requestID !== resolutionRequestID.current) return;
-        setResolutionState("mfaRequired");
+        profileImageCache.invalidate();
+        setResolutionState("securityUnavailable");
         setError(getErrorMessage(mfaError, "Your account security could not be checked."));
         setIsLoading(false);
         return;
@@ -245,12 +295,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profileResult = await withTimeout(
           supabase
             .from("profiles")
-            .select("id, username, avatar_url, account_setup_version")
+            .select(PROFILE_FIELDS)
             .eq("id", nextSession.user.id)
             .maybeSingle<ProfileResolutionRecord>(),
           "Your toDō profile could not be loaded in time.",
         );
       } catch (profileLoadError) {
+        if (requestID !== resolutionRequestID.current) return;
         setError(getErrorMessage(profileLoadError, "Your toDō profile could not be loaded."));
         setIsLoading(false);
         return;
@@ -281,7 +332,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const refreshed = await withTimeout(
               supabase
                 .from("profiles")
-                .select("id, username, avatar_url, account_setup_version")
+                .select(PROFILE_FIELDS)
                 .eq("id", nextSession.user.id)
                 .maybeSingle<ProfileResolutionRecord>(),
               "Your toDō profile could not be refreshed in time.",
@@ -307,6 +358,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      if (resolvedProfile.id.toLowerCase() !== nextSession.user.id.toLowerCase()) {
+        setResolutionState("accountMismatch");
+        setIsLoading(false);
+        return;
+      }
+      profileImageCache.invalidate(nextSession.user.id);
       setProfile(resolvedProfile);
       if ((resolvedProfile.account_setup_version ?? 1) < 2) {
         setWebAccessState("unknown");
@@ -333,7 +390,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      await refreshWebAccess();
+      await refreshWebAccess(requestID);
       if (requestID !== resolutionRequestID.current) return;
 
       setResolutionState("resolved");
@@ -343,7 +400,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       pendingExpectedUsername.current = null;
       setIsLoading(false);
     },
-    [refreshMFAState, refreshWebAccess],
+    [profileImageCache, refreshMFAState, refreshWebAccess],
   );
 
   useEffect(() => {
@@ -365,6 +422,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearPendingAuthentication();
     }
 
+    const initializationRequestID = resolutionRequestID.current;
     let initialSessionSettled = false;
     const initializationTimeout = setTimeout(() => {
       if (!isMounted || initialSessionSettled) return;
@@ -373,6 +431,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setResolutionState("signedOut");
       setError(null);
       setIsLoading(false);
+      setIsRestoringSession(false);
     }, AUTH_REQUEST_TIMEOUT_MS);
 
     const {
@@ -385,6 +444,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // subscriber is attached, so resolving it here would race getSession.
         return;
       }
+      const installing = passwordInstallation.current;
+      if (event === "SIGNED_IN" && installing && nextSession && installing.token === nextSession.access_token) {
+        if (installing.cancelled || installing.generation !== resolutionRequestID.current ||
+            installing.accountID !== nextSession.user.id.toLowerCase()) {
+          installing.cancelled = true;
+          // Discard a late SDK installation after cancellation/account change.
+          // Cleanup is conditional so it cannot sign out a different current token.
+          void Promise.resolve().then(async () => {
+            const current = await authClient.auth.getSession();
+            if (current.data.session?.access_token === installing.token) await authClient.auth.signOut({ scope: "local" });
+          });
+          return;
+        }
+        installing.accepted = true;
+        passwordRequest.current = null;
+      } else {
+        cancelPasswordSignIn();
+      }
+      const wasInitializing = !initialSessionSettled;
+      initialSessionSettled = true;
+      clearTimeout(initializationTimeout);
+      setIsRestoringSession(false);
+      const currentAccount = profileImageCache.captureScope()?.accountID;
+      const continuingAccountEvent = event === "MFA_CHALLENGE_VERIFIED" ||
+        (!wasInitializing && (event === "TOKEN_REFRESHED" || event === "USER_UPDATED"));
+      if (continuingAccountEvent && (!currentAccount || nextSession?.user.id.toLowerCase() !== currentAccount)) {
+        // A delayed continuation must not restore an account after sign-out
+        // or switching. Initial SDK token refresh during restoration is valid.
+        resolutionRequestID.current += 1;
+        accountAdmission.invalidate();
+        profileImageCache.setAccount(null);
+        setSession(null);
+        setProfile(null);
+        setWebAccessState("unknown");
+        setMfaFactors([]);
+        setMfaAssuranceLevel(null);
+        setResolutionState("signedOut");
+        setIsLoading(false);
+        void Promise.resolve().then(() => authClient.auth.signOut({ scope: "local" }));
+        return;
+      }
+      profileImageCache.setAccount(nextSession?.user.id ?? null);
       setSession(nextSession);
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
         setError(null);
@@ -393,16 +494,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void resolveSession(null);
         return;
       }
-      if (event === "SIGNED_IN" || event === "USER_UPDATED" || event === "MFA_CHALLENGE_VERIFIED") {
+      // All non-initial session callbacks close admission, including
+      // PASSWORD_RECOVERY. No callback inherits an earlier resolved account.
+      {
+        const callbackID = ++resolutionRequestID.current;
+        accountAdmission.invalidate();
+        profileImageCache.invalidate();
+        setProfile(null);
+        setMfaFactors([]);
+        setMfaAssuranceLevel(null);
+        setWebAccessState("unknown");
+        setResolutionState("resolving");
+        setIsLoading(true);
         // Supabase invokes this callback from its auth lock. Resolve outside
         // the callback so the profile query cannot deadlock a later operation.
-        void Promise.resolve().then(() =>
-          resolveSession(
+        void Promise.resolve().then(() => {
+          if (!isMounted || callbackID !== resolutionRequestID.current) return;
+          return resolveSession(
             nextSession,
             pendingIntent.current,
             pendingExpectedUsername.current,
-          ),
-        );
+          );
+        });
       }
     });
 
@@ -410,6 +523,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
       initialSessionSettled = true;
       clearTimeout(initializationTimeout);
+      setIsRestoringSession(false);
+      if (initializationRequestID !== resolutionRequestID.current) return;
       if (callbackError) {
         setSession(null);
         setProfile(null);
@@ -436,16 +551,89 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
       initialSessionSettled = true;
       clearTimeout(initializationTimeout);
+      setIsRestoringSession(false);
+      if (initializationRequestID !== resolutionRequestID.current) return;
       setError(`Sign-in session could not be restored: ${getErrorMessage(sessionError, "The session could not be read.")}`);
       setIsLoading(false);
     });
 
     return () => {
       isMounted = false;
+      cancelPasswordSignIn();
+      resolutionRequestID.current += 1;
+      accountAdmission.invalidate();
+      profileImageCache.setAccount(null);
       clearTimeout(initializationTimeout);
       subscription.unsubscribe();
     };
-  }, [resolveSession]);
+  }, [cancelPasswordSignIn, profileImageCache, resolveSession]);
+
+  useEffect(() => {
+    if (!session || resolutionState !== "resolved") return;
+    const refreshAdmission = () => {
+      if (document.visibilityState === "hidden") return;
+      const scope = accountAdmission.capture();
+      if (!scope || scope.token !== session.access_token) return;
+      // Start the check before view refresh handlers. Their gated requests
+      // share this in-flight decision. A clear result must not reset the auth
+      // generation or cancel an action just because a confirm dialog focused
+      // the window; restricted results close presentation synchronously.
+      const requestID = resolutionRequestID.current;
+      void accountAdmission.check(scope).then((decision) => {
+        if (decision === "clear" && accountAdmission.isCurrent(scope)) void refreshWebAccess(requestID, true);
+      }).catch(() => {});
+    };
+    for (const event of ["focus", "online", "pageshow"]) window.addEventListener(event, refreshAdmission, true);
+    document.addEventListener("visibilitychange", refreshAdmission, true);
+    const timer = window.setInterval(refreshAdmission, 60_000);
+    return () => {
+      for (const event of ["focus", "online", "pageshow"]) window.removeEventListener(event, refreshAdmission, true);
+      document.removeEventListener("visibilitychange", refreshAdmission, true);
+      window.clearInterval(timer);
+    };
+  }, [refreshWebAccess, resolutionState, session]);
+
+  useEffect(() => {
+    if (!supabase || !session || resolutionState !== "resolved") return;
+    const client = supabase;
+    const accountID = session.user.id;
+    const scope = profileImageCache.captureScope();
+    const authRequestID = resolutionRequestID.current;
+    let active = true;
+    let refreshID = 0;
+    const refreshProfile = async () => {
+      if (!active || authRequestID !== resolutionRequestID.current || !profileImageCache.isCurrent(scope) || profileImageCache.isCurrent(profileImageSavePending.current)) return;
+      const requestID = ++refreshID;
+      const saveID = profileImageSaveID.current;
+      profileImageCache.invalidate(accountID);
+      try {
+        const { data, error: profileError } = await client.from("profiles")
+          .select(PROFILE_FIELDS).eq("id", accountID).maybeSingle<ProfileRecord>();
+        if (active && authRequestID === resolutionRequestID.current && requestID === refreshID && saveID === profileImageSaveID.current &&
+            profileImageCache.isCurrent(scope) && !profileImageCache.isCurrent(profileImageSavePending.current) && !profileError && data?.id === accountID) {
+          setProfile(data);
+        }
+      } catch {
+        // Keep login usable if an optional profile-image refresh fails.
+      }
+    };
+    const onFocus = () => {
+      profileImageCache.invalidate();
+      void refreshProfile();
+    };
+    const onVisibility = () => { if (document.visibilityState === "visible") onFocus(); };
+    const channel = client.channel(`web-own-avatar-${accountID}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles", filter: `id=eq.${accountID}` }, () => void refreshProfile())
+      .subscribe();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      void client.removeChannel(channel);
+    };
+  }, [profileImageCache, resolutionState, session]);
 
   const signIn = useCallback(async (
     provider: WebProvider,
@@ -488,6 +676,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     expectedUsername: string,
     email: string,
   ) => {
+    if (intent !== "createAccount") {
+      setError("Email recovery is completed in the native app.");
+      return false;
+    }
+    if (["mfaRequired", "recoveryRequired", "reauthenticationRequired", "securityUnavailable"].includes(resolutionState)) {
+      setError("Recover your authenticator in the native toDō app.");
+      return false;
+    }
     if (!supabase) {
       setError(supabaseConfigurationIssue);
       return false;
@@ -508,7 +704,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingExpectedUsername.current = normalizedUsername;
     writePendingAuthentication(intent, normalizedUsername, normalizedEmail);
     setError(null);
-    setIsLoading(true);
 
     const { error: otpError } = await supabase.auth.signInWithOtp({
       email: normalizedEmail,
@@ -523,13 +718,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     if (otpError) {
       setError(otpError.message);
-      setIsLoading(false);
       return false;
     }
 
-    setIsLoading(false);
     return true;
-  }, []);
+  }, [resolutionState]);
 
   const verifyEmailCode = useCallback(async (
     intent: "createAccount" | "signIn",
@@ -537,6 +730,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string,
     code: string,
   ) => {
+    if (intent !== "createAccount") {
+      setError("Email recovery is completed in the native app.");
+      return false;
+    }
+    if (["mfaRequired", "recoveryRequired", "reauthenticationRequired", "securityUnavailable"].includes(resolutionState)) {
+      setError("Recover your authenticator in the native toDō app.");
+      return false;
+    }
     if (!supabase) {
       setError(supabaseConfigurationIssue);
       return false;
@@ -545,13 +746,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const normalizedEmail = normalizeEmail(email);
     const normalizedUsername = normalizeUsername(expectedUsername);
     const normalizedCode = code.trim();
-    if (!normalizedUsername || !normalizedEmail || !/^\d{6}$/.test(normalizedCode)) {
-      setError("Enter the six-digit code from your email.");
+    if (!normalizedUsername || !normalizedEmail || !isValidEmailCode(normalizedCode)) {
+      setError(`Enter the ${EMAIL_CODE_LENGTH}-digit code from your email.`);
       return false;
     }
 
     setError(null);
-    setIsLoading(true);
     const { data, error: verifyError } = await supabase.auth.verifyOtp({
       email: normalizedEmail,
       token: normalizedCode,
@@ -559,7 +759,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (verifyError || !data.session) {
       setError(verifyError?.message ?? "That verification code could not be accepted.");
-      setIsLoading(false);
       return false;
     }
 
@@ -572,40 +771,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signInWithPassword = useCallback(async (
     expectedUsername: string,
-    email: string,
     password: string,
+    totpCode: string,
   ) => {
     if (!supabase) {
       setError(supabaseConfigurationIssue);
       return false;
     }
 
-    const normalizedEmail = normalizeEmail(email);
     const normalizedUsername = normalizeUsername(expectedUsername);
-    if (!normalizedUsername || !normalizedEmail || !password) {
-      setError("Enter your username, email, and password.");
+    if (!normalizedUsername || !password || !/^\d{6}$/.test(totpCode)) {
+      setError("Enter your username, password, and authenticator code.");
       return false;
     }
-
-    pendingIntent.current = "signIn";
-    pendingExpectedUsername.current = normalizedUsername;
-    writePendingAuthentication("signIn", normalizedUsername, normalizedEmail);
+    if (passwordInstallation.current) return false;
+    cancelPasswordSignIn();
+    const controller = new AbortController();
+    passwordRequest.current = controller;
+    const generation = resolutionRequestID.current;
     setError(null);
-    setIsLoading(true);
-    const { data, error: passwordError } = await supabase.auth.signInWithPassword({
-      email: normalizedEmail,
-      password,
-    });
-    if (passwordError || !data.session) {
-      setError(passwordError?.message ?? "That email or password could not be accepted.");
-      setIsLoading(false);
+    let installation: PasswordInstallation | null = null;
+    let finishValidation: (() => void) | undefined;
+    try {
+      const { accountID, ...tokens } = await requestPasswordSession(
+        supabaseConfiguration, { username: normalizedUsername, password, totpCode }, controller.signal,
+      );
+      if (controller.signal.aborted || passwordRequest.current !== controller || generation !== resolutionRequestID.current) return false;
+      installation = { token: tokens.access_token, accountID, generation, cancelled: false, accepted: false };
+      passwordInstallation.current = installation;
+      const currentInstallation = installation;
+      finishValidation = passwordSessionValidation.begin(tokens.access_token, () => currentInstallation.accepted ||
+        (!currentInstallation.cancelled && !controller.signal.aborted && generation === resolutionRequestID.current), controller.signal);
+      pendingIntent.current = "signIn";
+      pendingExpectedUsername.current = normalizedUsername;
+      writePendingAuthentication("signIn", normalizedUsername);
+      const result = await supabase.auth.setSession(tokens);
+      if (result.error && !installation.cancelled) {
+        setError("Sign-in is unavailable. Try again later.");
+        clearPendingAuthentication();
+        return false;
+      }
+      // The SDK callback enters the unchanged Status/MFA/profile/entitlement resolver.
+      return installation.accepted;
+    } catch (error) {
+      if (!controller.signal.aborted && passwordRequest.current === controller && generation === resolutionRequestID.current) {
+        setError(error instanceof Error ? error.message : "Sign-in is unavailable. Try again later.");
+      }
       return false;
+    } finally {
+      finishValidation?.();
+      if (passwordRequest.current === controller) passwordRequest.current = null;
+      if (passwordInstallation.current === installation) passwordInstallation.current = null;
     }
-
-    setSession(data.session);
-    await resolveSession(data.session, "signIn", normalizedUsername);
-    return true;
-  }, [resolveSession]);
+  }, [cancelPasswordSignIn]);
 
   const requireAAL2 = useCallback(async (
     action: string,
@@ -618,75 +836,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setError(null);
     setIsLoading(true);
+    const requestID = resolutionRequestID.current;
     try {
-      const mfaState = await refreshMFAState();
+      const scope = accountAdmission.capture();
+      if (!scope || scope.token !== session.access_token || await accountAdmission.check(scope) !== "clear") return false;
+      if (requestID !== resolutionRequestID.current) return false;
+      const mfaState = await refreshMFAState(requestID);
+      if (requestID !== resolutionRequestID.current) return false;
       const hasRecentVerification =
         mfaState.currentLevel === "aal2" &&
         isRecentVerification(mfaState.verifiedAt, session.access_token);
       if (hasRecentVerification) return true;
       if (mfaState.factors.length === 0) {
         if (requireEnrollment) {
-          setError(`Set up an authenticator app in Account before you ${action}.`);
+          setError(`Set up an authenticator in the native toDō app before you ${action}.`);
           return false;
         }
         return true;
       }
 
+      setProfile(null);
+      setWebAccessState("unknown");
+      profileImageCache.invalidate();
       setResolutionState("mfaRequired");
       setError(`Verify your authenticator before you ${action}.`);
       return false;
     } catch (assuranceError) {
-      setError(getErrorMessage(assuranceError, "Your account security could not be checked."));
+      if (requestID === resolutionRequestID.current) setError(getErrorMessage(assuranceError, "Your account security could not be checked."));
       return false;
     } finally {
-      setIsLoading(false);
+      if (requestID === resolutionRequestID.current) setIsLoading(false);
     }
-  }, [refreshMFAState, session]);
+  }, [profileImageCache, refreshMFAState, session]);
 
-  const setPassword = useCallback(async (
-    password: string,
-    nonce?: string,
-  ): Promise<PasswordUpdateResult> => {
-    if (!supabase || !session || resolutionState !== "resolved") {
-      setError("Finish account setup before adding a password.");
-      return "failed";
-    }
-    if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
-      return "failed";
-    }
-    const normalizedNonce = nonce?.trim() ?? "";
-    if (normalizedNonce && !/^\d{6}$/.test(normalizedNonce)) {
-      setError("Enter the six-digit verification code.");
-      return "failed";
-    }
-    if (!await requireAAL2("change your password")) return "failed";
-
-    setError(null);
-    setIsLoading(true);
-    try {
-      const { error: passwordError } = await supabase.auth.updateUser({
-        password,
-        ...(normalizedNonce ? { nonce: normalizedNonce } : {}),
-      });
-      if (!passwordError) return "saved";
-
-      if (!normalizedNonce && requiresPasswordReauthentication(passwordError)) {
-        const { error: reauthenticationError } = await supabase.auth.reauthenticate();
-        if (reauthenticationError) {
-          setError(reauthenticationError.message);
-          return "failed";
-        }
-        setError(null);
-        return "verificationRequired";
-      }
-
-      setError(passwordError.message);
-      return "failed";
-    } finally {
-      setIsLoading(false);
-    }
-  }, [requireAAL2, resolutionState, session]);
 
   const signInWithPasskey = useCallback(async (expectedUsername: string) => {
     if (!supabase) {
@@ -715,60 +897,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   }, [resolveSession]);
 
-  const registerPasskey = useCallback(async () => {
-    if (!supabase || !session || resolutionState !== "resolved") {
-      setError("Finish account setup before adding a passkey.");
-      return false;
-    }
-    if (!await requireAAL2("change your passkeys")) return false;
-
-    setError(null);
-    setIsLoading(true);
-    const { error: passkeyError } = await supabase.auth.registerPasskey();
-    if (passkeyError) {
-      setError(passkeyError.message);
-      setIsLoading(false);
-      return false;
-    }
-    setIsLoading(false);
-    return true;
-  }, [requireAAL2, resolutionState, session]);
-
-  const enrollTOTP = useCallback(async (): Promise<WebTOTPEnrollment | null> => {
-    if (!supabase || !session || resolutionState !== "resolved") {
-      setError("Finish account setup before adding an authenticator app.");
-      return null;
-    }
-    if (!await requireAAL2("change multi-factor authentication")) return null;
-
-    setError(null);
-    setIsLoading(true);
-    try {
-      const { data, error: enrollmentError } = await supabase.auth.mfa.enroll({
-        factorType: "totp",
-        friendlyName: "toDō Web",
-        issuer: "toDō",
-      });
-      if (enrollmentError) throw enrollmentError;
-      return {
-        factorID: data.id,
-        secret: data.totp.secret,
-        qrCode: data.totp.qr_code,
-        uri: data.totp.uri,
-      };
-    } catch (enrollmentError) {
-      setError(getErrorMessage(enrollmentError, "Your authenticator app could not be set up."));
-      return null;
-    } finally {
-      setIsLoading(false);
-    }
-  }, [requireAAL2, resolutionState, session]);
 
   const verifyMFA = useCallback(async (factorID: string, code: string) => {
     if (!supabase || !session || !factorID || !/^\d{6}$/.test(code.trim())) {
       setError("Enter the six-digit code from your authenticator app.");
       return false;
     }
+    const scope = profileImageCache.captureScope();
+    if (!scope || scope.accountID !== session.user.id.toLowerCase()) return false;
 
     setError(null);
     setIsLoading(true);
@@ -778,10 +914,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         code: code.trim(),
       });
       if (verificationError) throw verificationError;
+      if (!profileImageCache.isCurrent(scope)) return false;
       const { data, error: sessionError } = await supabase.auth.getSession();
       if (sessionError || !data.session) {
         throw sessionError ?? new Error("The verified session could not be restored.");
       }
+      if (!profileImageCache.isCurrent(scope) || data.session.user.id.toLowerCase() !== scope.accountID) return false;
       setSession(data.session);
       await resolveSession(
         data.session,
@@ -790,43 +928,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       return true;
     } catch (verificationError) {
-      setError(getErrorMessage(verificationError, "That authenticator code could not be verified."));
-      setIsLoading(false);
+      if (profileImageCache.isCurrent(scope)) {
+        setError(getErrorMessage(verificationError, "That authenticator code could not be verified."));
+        setIsLoading(false);
+      }
       return false;
     }
-  }, [resolveSession, session]);
+  }, [profileImageCache, resolveSession, session]);
 
-  const unenrollMFA = useCallback(async (factorID: string) => {
-    if (!supabase || !session || resolutionState !== "resolved") return false;
-    if (!await requireAAL2("change multi-factor authentication")) return false;
-
-    setIsLoading(true);
-    try {
-      const { error: unenrollError } = await supabase.auth.mfa.unenroll({ factorId: factorID });
-      if (unenrollError) throw unenrollError;
-      await refreshMFAState();
-      setError(null);
-      return true;
-    } catch (unenrollError) {
-      setError(getErrorMessage(unenrollError, "The authenticator could not be removed."));
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
-  }, [refreshMFAState, requireAAL2, resolutionState, session]);
 
   const completeAccountSetup = useCallback(async (username: string) => {
-    if (!supabase || !session) return false;
+    if (!supabase || !session || !["needsUsername", "migrationRequired"].includes(resolutionState)) return false;
     const normalized = normalizeUsername(username);
     if (!normalized) {
       setError("Use 3–30 lowercase letters, numbers, periods, or underscores.");
       return false;
     }
 
+    const scope = accountAdmission.capture();
+    if (!scope || scope.accountID !== session.user.id.toLowerCase()) return false;
+    const requestID = resolutionRequestID.current;
     setIsLoading(true);
     const { error: claimError } = await supabase.rpc("claim_account_username", {
       requested_username: normalized,
     });
+    if (!accountAdmission.isCurrent(scope) || requestID !== resolutionRequestID.current) return false;
     if (claimError) {
       setError(claimError.message);
       setIsLoading(false);
@@ -838,7 +964,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearPendingAuthentication();
     await resolveSession(session, "restoreSession", normalized);
     return true;
-  }, [resolveSession, session]);
+  }, [resolutionState, resolveSession, session]);
 
   const continueWithAuthenticatedAccount = useCallback(async () => {
     if (!session || !profile?.username) return false;
@@ -849,83 +975,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   }, [profile, resolveSession, session]);
 
+  const retryAccountResolution = useCallback(async () => {
+    if (session) await resolveSession(session, "restoreSession");
+  }, [resolveSession, session]);
+
   const saveProfileImage = useCallback(async (image: Blob) => {
     if (!supabase || !session?.user.id || resolutionState !== "resolved") {
       setError("Sign in to edit your profile.");
       return false;
     }
+    if (webAccessState !== "granted") {
+      setError("Web is read-only until toDō+ access is restored.");
+      return false;
+    }
 
     const userID = session.user.id;
-    const imagePath = `${userID.toLowerCase()}/avatar.jpg`;
-    const { error: uploadError } = await supabase.storage
-      .from("profile-images")
-      .upload(imagePath, image, {
-        cacheControl: "3600",
-        contentType: "image/jpeg",
-        upsert: true,
-      });
-    if (uploadError) {
-      setError(uploadError.message);
+    const scope = profileImageCache.captureScope();
+    if (!scope || scope.accountID !== userID.toLowerCase() || profileImageCache.isCurrent(profileImageSavePending.current)) return false;
+    const saveID = ++profileImageSaveID.current;
+    const authRequestID = resolutionRequestID.current;
+    const isCurrent = () => authRequestID === resolutionRequestID.current && profileImageCache.isCurrent(scope) && scope?.accountID === userID.toLowerCase() && saveID === profileImageSaveID.current;
+    profileImageSavePending.current = scope;
+    try {
+      const updatedProfile = await savePrivateProfileImage(supabase, userID, image, isCurrent);
+      if (!isCurrent()) return false;
+      profileImageCache.invalidate(userID);
+      setProfile(updatedProfile);
+      setError(null);
+      return true;
+    } catch (imageError) {
+      if (isCurrent()) {
+        profileImageCache.invalidate(userID);
+        setError(getErrorMessage(imageError, "Your profile image could not be saved."));
+      }
       return false;
+    } finally {
+      // An earlier account's upload can finish after a new account starts its
+      // own save. Only this operation may release its pending scope.
+      if (profileImageSavePending.current === scope) profileImageSavePending.current = null;
     }
+  }, [profileImageCache, resolutionState, session, webAccessState]);
 
-    const { data: publicURL } = supabase.storage
-      .from("profile-images")
-      .getPublicUrl(imagePath);
-    const avatarURL = `${publicURL.publicUrl}?v=${Date.now()}`;
-    const { data: updatedProfile, error: profileError } = await supabase
-      .from("profiles")
-      .update({ avatar_url: avatarURL })
-      .eq("id", userID)
-      .select("id, username, avatar_url, account_setup_version")
-      .single<ProfileResolutionRecord>();
-    if (profileError || !updatedProfile) {
-      setError(profileError?.message ?? "Your profile image could not be saved.");
-      return false;
-    }
-
-    setProfile(updatedProfile);
-    setError(null);
-    return true;
-  }, [resolutionState, session]);
-
-  const connectProvider = useCallback(async (provider: WebProvider) => {
-    if (!supabase || resolutionState !== "resolved" || !session?.user.id) {
-      setError("Resolve your toDō account before connecting another sign-in method.");
-      return;
-    }
-    if (!await requireAAL2("connect another sign-in method")) return;
-
-    pendingLinkAccountID.current = session.user.id;
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem(pendingLinkAccountStorageKey, session.user.id);
-    }
-
-    const { error: linkError } = await supabase.auth.linkIdentity({
-      provider,
-      options: {
-        redirectTo:
-          typeof window === "undefined"
-            ? undefined
-            : `${window.location.origin}/`,
-      },
-    });
-    if (linkError) {
-      pendingLinkAccountID.current = null;
-      clearPendingLinkAccount();
-      setError(linkError.message);
-    }
-  }, [requireAAL2, resolutionState, session]);
 
   const signOut = useCallback(async () => {
     if (!supabase) return;
-    const { error: signOutError } = await supabase.auth.signOut({
-      scope: "local",
-    });
-    if (signOutError && signOutError.code !== "session_not_found") {
-      setError(signOutError.message);
-      return;
-    }
+    cancelPasswordSignIn();
+    accountAdmission.invalidate();
+    resolutionRequestID.current += 1;
+    profileImageCache.setAccount(null);
+    setSession(null);
     setProfile(null);
       setMfaFactors([]);
       setMfaAssuranceLevel(null);
@@ -936,14 +1034,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingLinkAccountID.current = null;
     clearPendingLinkAccount();
     clearPendingAuthentication();
-  }, []);
+    const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
+    if (signOutError && signOutError.code !== "session_not_found") setError("Signed out of Web. Browser session cleanup could not be confirmed.");
+  }, [cancelPasswordSignIn, profileImageCache]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user: session?.user ?? null,
       session,
       profileUsername: profile?.username ?? null,
-      profileAvatarURL: profile?.avatar_url ?? null,
+      profileAvatarPath: session && profile && session.user.id.toLowerCase() === profile.id.toLowerCase()
+        ? validateProfileImagePath(session.user.id, profile.avatar_path) : null,
+      profileImageCache,
       accountSetupVersion: profile?.account_setup_version ?? null,
       mfaFactors,
       mfaAssuranceLevel,
@@ -951,35 +1053,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isResolved: resolutionState === "resolved",
       webAccessState,
       isLoading,
+      isRestoringSession,
       isConfigured: Boolean(supabase),
       error: error ?? supabaseConfigurationIssue,
       signIn,
       requestEmailCode,
       verifyEmailCode,
       signInWithPassword,
-      setPassword,
+      cancelPasswordSignIn,
       signInWithPasskey,
-      registerPasskey,
-      enrollTOTP,
       verifyMFA,
-      unenrollMFA,
       requireAAL2,
       completeAccountSetup,
       continueWithAuthenticatedAccount,
       saveProfileImage,
-      connectProvider,
       signOut,
+      retryAccountResolution,
     }),
     [
       completeAccountSetup,
-      connectProvider,
       continueWithAuthenticatedAccount,
       error,
-      enrollTOTP,
       isLoading,
+      isRestoringSession,
       mfaAssuranceLevel,
       mfaFactors,
       profile,
+      profileImageCache,
       resolutionState,
       saveProfileImage,
       session,
@@ -988,12 +1088,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestEmailCode,
       verifyEmailCode,
       signInWithPassword,
-      setPassword,
+      cancelPasswordSignIn,
       signInWithPasskey,
-      registerPasskey,
       requireAAL2,
       signOut,
-      unenrollMFA,
+      retryAccountResolution,
       verifyMFA,
     ],
   );
@@ -1112,10 +1211,6 @@ function getErrorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function requiresPasswordReauthentication(error: unknown) {
-  if (typeof error !== "object" || error === null || !("code" in error)) return false;
-  return error.code === "reauthentication_needed" || error.code === "reauth_nonce_missing";
-}
 
 export function useAuth() {
   const context = useContext(AuthContext);
