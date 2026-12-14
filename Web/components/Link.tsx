@@ -1,13 +1,29 @@
+"use client";
+
 import NextLink from "next/link";
+import { useRouter } from "next/navigation";
 import type { ComponentProps } from "react";
 
-type LinkProps = ComponentProps<typeof NextLink>;
+type LinkProps = Omit<ComponentProps<typeof NextLink>, "href" | "onNavigate"> & { href: string };
 
 /**
- * Keep navigation client-side without invoking Vinext's RSC prefetch runtime.
- * A mixed/stale deployment can otherwise call a missing prefetch helper before
- * the user ever activates a link, which leaves the page noisy and brittle.
+ * Keep NextLink's anchor behavior and use the statically imported App Router.
+ * Vinext's built Link click handler can dynamically import an absent export.
  */
-export default function Link(props: LinkProps) {
-  return <NextLink {...props} prefetch={false} />;
+export default function Link({ href, replace, scroll, ...props }: LinkProps) {
+  const router = useRouter();
+  return (
+    <NextLink
+      {...props}
+      href={href}
+      replace={replace}
+      scroll={scroll}
+      prefetch={false}
+      onNavigate={(event) => {
+        event.preventDefault();
+        if (replace) router.replace(href, { scroll });
+        else router.push(href, { scroll });
+      }}
+    />
+  );
 }

@@ -102,6 +102,28 @@ test("authored brand labels have a spoken reading without changing visible brand
   await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
 });
 
+test("Home links open Settings, Stats, and all to-dos and preserve browser history", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/");
+  const home = page.getByRole("heading", { name: "What matters now?", exact: true });
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  for (const [label, path, headingID] of [
+    ["Settings", "/settings", "#settings-title"],
+    ["Stats", "/stats", "#stats-title"],
+    [/^See all to-dos/, "/todos", "#workspace-title"],
+  ] as const) {
+    await expect(home).toBeVisible();
+    await page.getByRole("link", { name: label }).click();
+    await expect(page).toHaveURL(new URL(path, page.url()).href, { timeout: 5_000 });
+    await expect(page.locator(headingID)).toBeAttached();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    await page.goBack();
+  }
+  await expect(home).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("#workspace-title")).toBeAttached();
+});
+
 for (const width of [320, 768, 1280]) {
   test(`responsive routes at ${width}px with long content`, async ({ page }) => {
     test.setTimeout(90_000);
