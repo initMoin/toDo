@@ -733,9 +733,11 @@ code {
   50% { opacity: 1; }
 }
 
-.empty-state { margin-top: 12px; padding: clamp(26px, 4vw, 40px) 22px; border-radius: var(--radius-medium); background: var(--surface-elevated); text-align: center; }
-.empty-state h2 { margin: 0; color: var(--ink); font-family: var(--font-ui); font-size: 18px; font-weight: 650; }
-.empty-state .secondary-button { margin-top: 14px; }
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: min(100%, 420px); min-height: clamp(180px, 32vh, 340px); margin: 12px auto 0; padding: 28px 20px; text-align: center; }
+.empty-state h2 { margin: 0; color: light-dark(color-mix(in srgb, var(--yellow) 34%, var(--ink)), color-mix(in srgb, var(--yellow) 62%, var(--ink))); font-family: var(--font-ui); font-size: 20px; font-weight: 650; }
+.empty-state p { margin: 0; color: var(--muted); font-size: 15px; font-weight: 600; }
+.empty-state .text-action { min-height: 44px; color: light-dark(color-mix(in srgb, var(--blue) 40%, var(--ink)), color-mix(in srgb, var(--blue) 64%, var(--ink))); font-size: 15px; text-decoration: underline; text-underline-offset: 3px; }
+.empty-state .text-action:hover { color: var(--ink); }
 
 .detail-shell { max-width: 900px; margin: 0 auto; padding: 24px 0 48px; }
 .detail-topline { display: flex; align-items: center; justify-content: space-between; gap: 15px; }

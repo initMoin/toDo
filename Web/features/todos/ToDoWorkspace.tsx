@@ -2,7 +2,7 @@
 
 import Link from "@/components/Link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Icon } from "@/components/Icon";
 import { BrandText } from "@/components/BrandText";
 import { spokenBrandLabel } from "@/lib/spokenBrand";
@@ -307,6 +307,8 @@ function ReadyWorkspace({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const returnFocusAfterCancel = useRef(false);
   const todos = useMemo(
     () =>
       snapshot.todos
@@ -329,6 +331,7 @@ function ReadyWorkspace({
     () => groupTodos(visibleTodos, group),
     [group, visibleTodos],
   );
+  const hasSearch = Boolean(search.trim() || filter !== "all");
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -341,6 +344,12 @@ function ReadyWorkspace({
   useEffect(() => {
     if (isSearchOpen) searchInputRef.current?.focus({ preventScroll: true });
   }, [isSearchOpen]);
+
+  useEffect(() => {
+    if (isComposerOpen || !returnFocusAfterCancel.current) return;
+    returnFocusAfterCancel.current = false;
+    (createButtonRef.current ?? searchButtonRef.current)?.focus({ preventScroll: true });
+  }, [isComposerOpen]);
 
   function closeSearch() {
     searchButtonRef.current?.focus({ preventScroll: true });
@@ -371,9 +380,11 @@ function ReadyWorkspace({
           >
             <Icon name={isSearchOpen ? "close" : "search"} strokeWidth={2.4} />
           </button>
-          <button className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} disabled={readOnly} aria-label={spokenBrandLabel("Add a new toDō")} title={readOnly ? "Read-only Web access" : "Add a new toDō"}>
-            <Icon name="plus" size={25} strokeWidth={3} />
-          </button>
+          {todos.length > 0 ? (
+            <button ref={createButtonRef} className="workspace-new-button" type="button" onClick={() => setIsComposerOpen(true)} disabled={readOnly} aria-label={spokenBrandLabel("Add a new toDō")} title={readOnly ? "Read-only Web access" : "Add a new toDō"}>
+              <Icon name="plus" size={25} strokeWidth={3} />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -387,14 +398,17 @@ function ReadyWorkspace({
           userID={composerUser.id}
           collabs={snapshot.collabs}
           existingTags={snapshot.tags}
-          onCancel={() => setIsComposerOpen(false)}
-            onCreated={(result) => {
+          onCancel={() => {
+            returnFocusAfterCancel.current = true;
+            setIsComposerOpen(false);
+          }}
+          onCreated={(result) => {
             const isFirstTodo = todos.length === 0;
-              onTodoCreated(result);
+            onTodoCreated(result);
             setIsComposerOpen(false);
             if (isFirstTodo) {
               saveOnboardingStep("detail");
-                router.push(`/todos/${result.todo.id}?onboarding=detail`);
+              router.push(`/todos/${result.todo.id}?onboarding=detail`);
             }
           }}
         />
@@ -494,8 +508,9 @@ function ReadyWorkspace({
 
       {visibleTodos.length === 0 && !composerUser ? (
         <EmptyToDoState
-          hasSearch={Boolean(search.trim() || filter !== "all")}
-          filter={filter}
+          hasSearch={hasSearch}
+          createButtonRef={createButtonRef}
+          onAdd={readOnly ? undefined : () => setIsComposerOpen(true)}
           onReset={() => {
             const focusTarget = isSearchOpen ? searchInputRef.current : searchButtonRef.current;
             focusTarget?.focus({ preventScroll: true });
@@ -581,19 +596,32 @@ function ToDoRow({
 
 function EmptyToDoState({
   hasSearch,
-  filter,
+  createButtonRef,
+  onAdd,
   onReset,
 }: {
   hasSearch: boolean;
-  filter: Filter;
+  createButtonRef: RefObject<HTMLButtonElement | null>;
+  onAdd?: () => void;
   onReset: () => void;
 }) {
-  const filterLabel = filter === "due" ? "Due soon" : filter === "time-sensitive" ? "Time-sensitive" : filter === "collab" ? "Collabs" : "this view";
-
   return (
     <section className="empty-state" aria-live="polite">
-      <h2>{hasSearch ? `No toDōs match ${filterLabel}.` : <BrandText>No active toDōs.</BrandText>}</h2>
-      {hasSearch ? <button className="secondary-button" type="button" onClick={onReset}>Clear view</button> : null}
+      {hasSearch ? (
+        <>
+          <h2><BrandText>No toDōs match this view.</BrandText></h2>
+          <p>Try a different search or change the filters.</p>
+          <button className="text-action" type="button" onClick={onReset}>Clear view</button>
+        </>
+      ) : onAdd ? (
+        <>
+          <h2>What’s worth doing today?</h2>
+          <p><BrandText>Start with your first toDō.</BrandText></p>
+          <button ref={createButtonRef} className="text-action" type="button" onClick={onAdd}><BrandText>Add toDō</BrandText></button>
+        </>
+      ) : (
+        <h2><BrandText>No active toDōs.</BrandText></h2>
+      )}
     </section>
   );
 }

@@ -125,21 +125,24 @@ test("authored brand labels have a spoken reading without changing visible brand
   await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
 });
 
-test("an empty to-do list has one create action in the toolbar", async ({ page }) => {
+test("an empty to-do list uses the Apple prompt and a single inline Add action", async ({ page }) => {
   await fixture(page);
   await page.route("https://web-review-test.invalid/rest/v1/todos?*", (route) => route.fulfill({ json: [] }));
   await page.goto("/todos");
   const empty = page.locator(".empty-state");
-  await expect(empty.getByRole("heading", { name: "No active to-dos.", exact: true })).toBeVisible();
-  await expect(empty.getByRole("button")).toHaveCount(0);
+  await expect(empty.getByRole("heading", { name: "What’s worth doing today?", exact: true })).toBeVisible();
+  await expect(empty.getByText("Start with your first toDō.", { exact: true })).toBeVisible();
+  await expect(empty).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(empty.locator("svg")).toHaveCount(0);
-  const add = page.getByRole("button", { name: "Add a new to-do", exact: true });
-  await expect(add).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Add a new to-do", exact: true })).toHaveCount(0);
+  await expect(empty.getByRole("button")).toHaveCount(1);
+  const add = empty.getByRole("button", { name: "Add to-do", exact: true });
+  await expect(add).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await add.press("Enter");
   await expect(page.getByRole("textbox", { name: "to-do", exact: true })).toBeFocused();
   await expect(empty).toHaveCount(0);
   await page.getByRole("button", { name: "Close to-do editor", exact: true }).click();
-  await expect(empty).toBeVisible();
+  await expect(add).toBeFocused();
 });
 
 test("the complete to-do search panel expands and collapses, restores focus, and clears a hidden query", async ({ page }) => {
@@ -176,7 +179,7 @@ test("the complete to-do search panel expands and collapses, restores focus, and
   await expect(tools.getByRole("button", { name: "Reset list view", exact: true })).toBeVisible();
   await group.selectOption("due");
   await field.fill("no matching synthetic item");
-  await expect(page.getByRole("heading", { name: /No toDōs match/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No to-dos match this view.", exact: true })).toBeVisible();
   const noResults = page.locator(".empty-state");
   await expect(noResults.getByRole("button")).toHaveCount(1);
   await noResults.getByRole("button", { name: "Clear view", exact: true }).click();
