@@ -388,10 +388,9 @@ function ReadyWorkspace({
         </div>
       </div>
 
-      <div className="workspace-sync-line" aria-live="polite">
-        <span className="sync-status" aria-label="Sync status: synced"><Icon name="check" size={16} strokeWidth={2.8} /> Synced</span>
-        {todos.length > 0 ? <span>{todos.length} active {todos.length === 1 ? "toDō" : "toDōs"}</span> : null}
-      </div>
+      {todos.length > 0 ? (
+        <p className="workspace-task-count" aria-live="polite">{todos.length} active {todos.length === 1 ? "toDō" : "toDōs"}</p>
+      ) : null}
 
       {composerUser ? (
         <NewTodoComposer

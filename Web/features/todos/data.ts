@@ -1,6 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import { normalizeTodoSchedule } from "@/lib/todoSchedule";
 import { validateProfileImagePath } from "@/lib/profileImages";
+import { beginTaskSyncCheck } from "@/lib/webRefresh";
 import type {
   Collab,
   CollabInvitation,
@@ -100,53 +101,60 @@ export async function loadRemoteSnapshot(): Promise<RemoteSnapshot> {
     throw new Error("Supabase is not configured for this local Web build.");
   }
 
-  const [todosResult, nanoDosResult, tagsResult, todoTagsResult] =
-    await Promise.all([
-      supabase
-        .from("todos")
-        .select(TODO_COLUMNS)
-        .order("sort_position", { ascending: true, nullsFirst: false })
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("nanodos")
-        .select("id,todo_id,user_id,task,is_done,tag_id,due_at,created_at,updated_at")
-        .order("created_at", { ascending: true }),
-      supabase
-        .from("tags")
-        .select("id,user_id,name,is_default,created_at,updated_at")
-        .order("name", { ascending: true }),
-      supabase
-        .from("todo_tags")
-        .select("todo_id,tag_id,created_at"),
-    ]);
+  const finishSyncCheck = beginTaskSyncCheck();
+  let succeeded = false;
+  try {
+    const [todosResult, nanoDosResult, tagsResult, todoTagsResult] =
+      await Promise.all([
+        supabase
+          .from("todos")
+          .select(TODO_COLUMNS)
+          .order("sort_position", { ascending: true, nullsFirst: false })
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("nanodos")
+          .select("id,todo_id,user_id,task,is_done,tag_id,due_at,created_at,updated_at")
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("tags")
+          .select("id,user_id,name,is_default,created_at,updated_at")
+          .order("name", { ascending: true }),
+        supabase
+          .from("todo_tags")
+          .select("todo_id,tag_id,created_at"),
+      ]);
 
-  const requiredResults = [
-    todosResult,
-    nanoDosResult,
-    tagsResult,
-    todoTagsResult,
-  ];
-  const firstError = requiredResults.find((result) => result.error)?.error;
-  if (firstError) {
-    throw firstError;
+    const requiredResults = [
+      todosResult,
+      nanoDosResult,
+      tagsResult,
+      todoTagsResult,
+    ];
+    const firstError = requiredResults.find((result) => result.error)?.error;
+    if (firstError) {
+      throw firstError;
+    }
+
+    let collabs: Collab[] = [];
+    const collabsResult = await supabase
+      .from("collabs")
+      .select("id,name,owner_user_id")
+      .order("name", { ascending: true });
+    if (!collabsResult.error) {
+      collabs = (collabsResult.data ?? []) as Collab[];
+    }
+
+    succeeded = true;
+    return {
+      todos: (todosResult.data ?? []) as unknown as Todo[],
+      nanoDos: (nanoDosResult.data ?? []) as NanoDo[],
+      tags: (tagsResult.data ?? []) as Tag[],
+      todoTags: (todoTagsResult.data ?? []) as TodoTag[],
+      collabs,
+    };
+  } finally {
+    finishSyncCheck(succeeded);
   }
-
-  let collabs: Collab[] = [];
-  const collabsResult = await supabase
-    .from("collabs")
-    .select("id,name,owner_user_id")
-    .order("name", { ascending: true });
-  if (!collabsResult.error) {
-    collabs = (collabsResult.data ?? []) as Collab[];
-  }
-
-  return {
-    todos: (todosResult.data ?? []) as unknown as Todo[],
-    nanoDos: (nanoDosResult.data ?? []) as NanoDo[],
-    tags: (tagsResult.data ?? []) as Tag[],
-    todoTags: (todoTagsResult.data ?? []) as TodoTag[],
-    collabs,
-  };
 }
 
 export async function loadCollabs(): Promise<Collab[]> {

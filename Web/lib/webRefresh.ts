@@ -1,4 +1,33 @@
-import { supabase } from "@/lib/supabase";
+import type { AdmissionScope } from "@/lib/accountAdmission";
+import { accountAdmission, supabase } from "@/lib/supabase";
+
+type TaskSyncStatus = "active" | "syncing" | "synced" | "failed";
+const taskSyncChecks = new WeakMap<AdmissionScope, { status: TaskSyncStatus }>();
+const taskSyncListeners = new Set<() => void>();
+
+export function getTaskSyncStatus(): TaskSyncStatus {
+  const scope = accountAdmission.capture();
+  return (scope && taskSyncChecks.get(scope)?.status) || "active";
+}
+
+export function subscribeToTaskSyncStatus(listener: () => void) {
+  taskSyncListeners.add(listener);
+  return () => { taskSyncListeners.delete(listener); };
+}
+
+export function beginTaskSyncCheck() {
+  const scope = accountAdmission.capture();
+  const check: { status: TaskSyncStatus } = { status: "syncing" };
+  if (scope) {
+    taskSyncChecks.set(scope, check);
+    taskSyncListeners.forEach((listener) => listener());
+  }
+  return (succeeded: boolean) => {
+    if (!scope || !accountAdmission.isCurrent(scope) || taskSyncChecks.get(scope) !== check) return;
+    check.status = succeeded ? "synced" : "failed";
+    taskSyncListeners.forEach((listener) => listener());
+  };
+}
 
 export function subscribeToWebRefresh(onRefresh: () => void): () => void {
   if (typeof window === "undefined") return () => {};

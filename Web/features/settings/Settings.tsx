@@ -9,6 +9,7 @@ import { SignInCard } from "@/features/auth/SignInCard";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { LoadingCard } from "@/components/StateCard";
 import { clearOnboarding, readOnboardingStep, saveOnboardingStep, subscribeToOnboarding } from "@/lib/onboarding";
+import { getTaskSyncStatus, subscribeToTaskSyncStatus } from "@/lib/webRefresh";
 
 export function Settings({ onboarding = false }: { onboarding?: boolean }) {
   const {
@@ -63,11 +64,7 @@ export function Settings({ onboarding = false }: { onboarding?: boolean }) {
         </SettingsSection>
 
         <SettingsSection title="Sync" id="sync-settings-section">
-          <div className="settings-sync-status">
-            <span>Current Sync</span>
-            <strong>Connected account</strong>
-            <small>Changes are confirmed against Supabase before the Web view updates.</small>
-          </div>
+          <CurrentSyncStatus />
           <SettingsRow href="/settings/sync" label="Where to Save" detail="Connected account" />
         </SettingsSection>
 
@@ -107,6 +104,31 @@ export function Settings({ onboarding = false }: { onboarding?: boolean }) {
       </div>
       <span className="sr-only">Account resolution: {resolutionState}</span>
     </section>
+  );
+}
+
+const syncPresentation = {
+  active: { label: "Active", detail: "Web saves changes to your connected account.", icon: "repeat" },
+  syncing: { label: "Syncing", detail: "Checking for task updates.", icon: "repeat" },
+  synced: { label: "Synced", detail: "This browser’s last task refresh succeeded.", icon: "check" },
+  failed: { label: "Sync unavailable", detail: "This browser couldn’t refresh your tasks.", icon: "alert" },
+} as const;
+
+function CurrentSyncStatus() {
+  const status = useSyncExternalStore(subscribeToTaskSyncStatus, getTaskSyncStatus, () => "active" as const);
+  const { label, detail, icon } = syncPresentation[status];
+
+  return (
+    <div className="settings-sync-status">
+      <div className="settings-sync-heading">
+        <span>Current Sync</span>
+        <strong>Connected account</strong>
+      </div>
+      <div className={`settings-status-banner settings-sync-health settings-sync-${status}`} role="status">
+        <span className="settings-status-icon"><Icon name={icon} size={16} /></span>
+        <div><strong>{label}</strong><p>{detail}</p></div>
+      </div>
+    </div>
   );
 }
 

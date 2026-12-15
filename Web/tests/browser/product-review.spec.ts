@@ -97,7 +97,34 @@ test("Classic uses the Apple action palette and typography while respecting an e
   await expect(overdueLabel).toBeVisible();
   expect(await textContrast(overdue)).toBeGreaterThanOrEqual(4.5);
   expect(await textContrast(overdueLabel)).toBeGreaterThanOrEqual(4.5);
-  expect(await textContrast(page.locator(".sync-status"))).toBeGreaterThanOrEqual(4.5);
+});
+
+test("Current Sync is in Settings and reflects a finished task refresh", async ({ page }) => {
+  await fixture(page);
+  await page.goto("/settings");
+  const sync = page.getByRole("region", { name: "Sync", exact: true });
+  const health = sync.getByRole("status");
+  await expect(sync.getByText("Current Sync", { exact: true })).toBeVisible();
+  await expect(health.getByText("Active", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: /^to-do home$/i }).click();
+  await page.getByRole("link", { name: /^See all to-dos/ }).click();
+  await expect(page.getByText("1 active toDō", { exact: true })).toBeVisible();
+  await expect(page.getByText("Synced", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: /^to-do home$/i }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(health.getByText("Synced", { exact: true })).toBeVisible();
+  expect(await textContrast(health)).toBeGreaterThanOrEqual(4.5);
+});
+
+test("Current Sync reports an unavailable task refresh without showing Synced", async ({ page }) => {
+  await fixture(page);
+  await page.route("https://web-review-test.invalid/rest/v1/todos?*", (route) => route.fulfill({ status: 500, json: { message: "Synthetic task refresh failed" } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Home could not be loaded", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const health = page.getByRole("region", { name: "Sync", exact: true }).getByRole("status");
+  await expect(health.getByText("Sync unavailable", { exact: true })).toBeVisible();
+  await expect(health.getByText("Synced", { exact: true })).toHaveCount(0);
 });
 
 test("authored brand labels have a spoken reading without changing visible branding or user text", async ({ page }) => {
