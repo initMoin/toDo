@@ -125,6 +125,23 @@ test("authored brand labels have a spoken reading without changing visible brand
   await expect(search).toHaveAttribute("placeholder", "Search toDōs, notes, tags, NanoDos");
 });
 
+test("an empty to-do list has one create action in the toolbar", async ({ page }) => {
+  await fixture(page);
+  await page.route("https://web-review-test.invalid/rest/v1/todos?*", (route) => route.fulfill({ json: [] }));
+  await page.goto("/todos");
+  const empty = page.locator(".empty-state");
+  await expect(empty.getByRole("heading", { name: "No active to-dos.", exact: true })).toBeVisible();
+  await expect(empty.getByRole("button")).toHaveCount(0);
+  await expect(empty.locator("svg")).toHaveCount(0);
+  const add = page.getByRole("button", { name: "Add a new to-do", exact: true });
+  await expect(add).toHaveCount(1);
+  await add.press("Enter");
+  await expect(page.getByRole("textbox", { name: "to-do", exact: true })).toBeFocused();
+  await expect(empty).toHaveCount(0);
+  await page.getByRole("button", { name: "Close to-do editor", exact: true }).click();
+  await expect(empty).toBeVisible();
+});
+
 test("the complete to-do search panel expands and collapses, restores focus, and clears a hidden query", async ({ page }) => {
   await fixture(page);
   await page.goto("/todos");
@@ -160,6 +177,12 @@ test("the complete to-do search panel expands and collapses, restores focus, and
   await group.selectOption("due");
   await field.fill("no matching synthetic item");
   await expect(page.getByRole("heading", { name: /No toDōs match/ })).toBeVisible();
+  const noResults = page.locator(".empty-state");
+  await expect(noResults.getByRole("button")).toHaveCount(1);
+  await noResults.getByRole("button", { name: "Clear view", exact: true }).click();
+  await expect(field).toBeFocused();
+  await expect(page.getByText(task, { exact: true })).toBeVisible();
+  await field.fill("no matching synthetic item");
   await field.press("Escape");
   await expect(openSearch).toBeFocused();
   await expect(field).toHaveCount(0);

@@ -303,6 +303,7 @@ function ReadyWorkspace({
   const { user } = useAuth();
   const router = useRouter();
   const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const composerUser = isComposerOpen && !readOnly ? user : null;
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -378,12 +379,12 @@ function ReadyWorkspace({
 
       <div className="workspace-sync-line" aria-live="polite">
         <span className="sync-status" aria-label="Sync status: synced"><Icon name="check" size={16} strokeWidth={2.8} /> Synced</span>
-        <span>{todos.length} active {todos.length === 1 ? "toDō" : "toDōs"}</span>
+        {todos.length > 0 ? <span>{todos.length} active {todos.length === 1 ? "toDō" : "toDōs"}</span> : null}
       </div>
 
-      {isComposerOpen && user && !readOnly ? (
+      {composerUser ? (
         <NewTodoComposer
-          userID={user.id}
+          userID={composerUser.id}
           collabs={snapshot.collabs}
           existingTags={snapshot.tags}
           onCancel={() => setIsComposerOpen(false)}
@@ -491,18 +492,19 @@ function ReadyWorkspace({
         </div>
       </div>
 
-      {visibleTodos.length === 0 ? (
+      {visibleTodos.length === 0 && !composerUser ? (
         <EmptyToDoState
-          hasSearch={Boolean(search || filter !== "all")}
+          hasSearch={Boolean(search.trim() || filter !== "all")}
           filter={filter}
-          onNewTodo={readOnly ? () => {} : () => setIsComposerOpen(true)}
-          readOnly={readOnly}
           onReset={() => {
+            const focusTarget = isSearchOpen ? searchInputRef.current : searchButtonRef.current;
+            focusTarget?.focus({ preventScroll: true });
             onSearch("");
             onFilter("all");
           }}
         />
-      ) : (
+      ) : null}
+      {visibleTodos.length > 0 ? (
         <div className="todo-list" aria-label={spokenBrandLabel("Active toDōs")}>
           {groups.map(([title, groupTodos]) => (
             <section className="todo-group" key={title}>
@@ -521,7 +523,7 @@ function ReadyWorkspace({
             </section>
           ))}
         </div>
-      )}
+      ) : null}
 
     </section>
   );
@@ -580,27 +582,18 @@ function ToDoRow({
 function EmptyToDoState({
   hasSearch,
   filter,
-  onNewTodo,
   onReset,
-  readOnly,
 }: {
   hasSearch: boolean;
   filter: Filter;
-  onNewTodo: () => void;
   onReset: () => void;
-  readOnly: boolean;
 }) {
   const filterLabel = filter === "due" ? "Due soon" : filter === "time-sensitive" ? "Time-sensitive" : filter === "collab" ? "Collabs" : "this view";
 
   return (
     <section className="empty-state" aria-live="polite">
-      <span className="empty-symbol" aria-hidden="true"><Icon name="plus" /></span>
-      <h2>{hasSearch ? `No toDōs match ${filterLabel}.` : "Start with your first toDō."}</h2>
-      {hasSearch ? <p>Clear the current view or capture a fresh one.</p> : null}
-      <div className="empty-state-actions">
-        <button className="home-new-button" type="button" onClick={onNewTodo} disabled={readOnly} title={readOnly ? "Read-only Web access" : "New toDō"}><Icon name="plus" /> <BrandText>New toDō</BrandText></button>
-        {hasSearch ? <button className="secondary-button" type="button" onClick={onReset}>Clear view</button> : null}
-      </div>
+      <h2>{hasSearch ? `No toDōs match ${filterLabel}.` : <BrandText>No active toDōs.</BrandText>}</h2>
+      {hasSearch ? <button className="secondary-button" type="button" onClick={onReset}>Clear view</button> : null}
     </section>
   );
 }
