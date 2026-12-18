@@ -8,10 +8,8 @@ import { useAuth } from "@/features/auth/AuthProvider";
 import { LoadingCard, StateCard } from "@/components/StateCard";
 import {
   hasWebDataAccess,
-  isTodoDueSoon,
   isTodoOverdue,
   isTodoTimeSensitive,
-  isVisibleActiveTodo,
   loadEntitlements,
   loadRemoteSnapshot,
 } from "@/features/todos/data";
@@ -22,7 +20,7 @@ type StatsState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "blocked" }
-  | { status: "ready"; snapshot: RemoteSnapshot }
+  | { status: "ready"; accountID: string; snapshot: RemoteSnapshot }
   | { status: "error"; message: string };
 
 export function Stats() {
@@ -33,11 +31,13 @@ export function Stats() {
 
   useEffect(() => {
     if (!refreshAccountID) return;
-    return subscribeToWebRefresh(() => setRetryKey((value) => value + 1));
+    // These tables are published in both the local and hosted Realtime setup.
+    return subscribeToWebRefresh(() => setRetryKey((value) => value + 1), ["todos", "nanodos", "tags"]);
   }, [refreshAccountID]);
 
   useEffect(() => {
     let isCurrent = true;
+    let refreshTimer: number | undefined;
 
     if (!isConfigured || authLoading || !user || !isResolved) {
       return () => {
@@ -53,19 +53,30 @@ export function Stats() {
           return;
         }
 
-        const snapshot = await loadRemoteSnapshot();
-        if (isCurrent) setState({ status: "ready", snapshot });
+        const snapshot = await loadRemoteSnapshot({ includeAllRows: true });
+        if (isCurrent) setState({ status: "ready", accountID: user.id, snapshot });
       } catch (error) {
         if (!isCurrent) return;
         setState({
           status: "error",
           message: error instanceof Error ? error.message : "Stats could not be loaded.",
         });
+      } finally {
+        // Some relationships are not in the Realtime publication. Recheck
+        // while Stats is visible, after the preceding snapshot has settled.
+        if (isCurrent) {
+          refreshTimer = window.setTimeout(() => {
+            if (document.visibilityState === "visible" && navigator.onLine) {
+              setRetryKey((value) => value + 1);
+            }
+          }, 30_000);
+        }
       }
     })();
 
     return () => {
       isCurrent = false;
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, [authLoading, isConfigured, isResolved, retryKey, session?.access_token, user]);
 
@@ -89,11 +100,14 @@ export function Stats() {
     return <div className="state-layout"><StateCard eyebrow="Sync" title="Stats could not be loaded" tone="error"><p>{state.message}</p><button className="primary-button" type="button" onClick={() => setRetryKey((value) => value + 1)}>Try again</button></StateCard></div>;
   }
 
-  return <ReadyStats snapshot={state.snapshot} />;
+  if (state.accountID !== user.id) return <div className="state-layout"><LoadingCard /></div>;
+
+  return <ReadyStats snapshot={state.snapshot} accountID={user.id} />;
 }
 
-function ReadyStats({ snapshot }: { snapshot: RemoteSnapshot }) {
-  const stats = useMemo(() => buildStats(snapshot), [snapshot]);
+function ReadyStats({ snapshot, accountID }: { snapshot: RemoteSnapshot; accountID: string }) {
+  const owned = useMemo(() => accountStatsSnapshot(snapshot, accountID), [snapshot, accountID]);
+  const stats = useMemo(() => buildStats(owned, accountID), [owned, accountID]);
 
   return (
     <section className="stats-shell" aria-labelledby="stats-title">
@@ -109,7 +123,7 @@ function ReadyStats({ snapshot }: { snapshot: RemoteSnapshot }) {
         </div>
       </section>
 
-      <StatsActivity todos={snapshot.todos} />
+      <StatsActivity todos={owned.todos} />
 
       <div className="stats-board-grid">
         <StatsBoardCard title="Momentum" icon="bar-chart" tone="green">
@@ -158,7 +172,7 @@ function ReadyStats({ snapshot }: { snapshot: RemoteSnapshot }) {
         </StatsBoardCard>
       </div>
 
-      <p className="stats-platform-note">Stats reflects your synced toDō data. Apple-only insight processing is not reproduced in the browser.</p>
+      <p className="stats-platform-note">Stats reflects toDōs owned by your synced account.</p>
     </section>
   );
 }
@@ -168,7 +182,6 @@ type StatsModel = {
   completed: number;
   overdue: number;
   dueToday: number;
-  dueSoon: number;
   timeSensitive: number;
   recurring: number;
   dueCoverage: string;
@@ -197,57 +210,71 @@ type StatsModel = {
   overdueRecurring: number;
 };
 
-function buildStats(snapshot: RemoteSnapshot): StatsModel {
+function accountStatsSnapshot(snapshot: RemoteSnapshot, accountID: string): RemoteSnapshot {
+  const owner = accountID.toLowerCase();
+  const todos = snapshot.todos.filter((todo) => todo.user_id.toLowerCase() === owner);
+  const todoIDs = new Set(todos.map((todo) => todo.id));
+  return {
+    ...snapshot,
+    todos,
+    tags: snapshot.tags.filter((tag) => tag.user_id.toLowerCase() === owner),
+    todoTags: snapshot.todoTags.filter((link) => todoIDs.has(link.todo_id)),
+  };
+}
+
+function buildStats(snapshot: RemoteSnapshot, accountID: string): StatsModel {
   const now = new Date();
-  const active = snapshot.todos.filter(isVisibleActiveTodo);
+  const active = snapshot.todos.filter((todo) => lifecycle(todo) === "active");
   const completed = snapshot.todos.filter(isDoneTodo);
+  const activeIDs = new Set(active.map((todo) => todo.id));
   const dueToday = active.filter((todo) => todo.due_at && isSameDay(new Date(todo.due_at), now)).length;
-  const dueSoon = active.filter((todo) => isTodoDueSoon(todo)).length;
-  const overdue = active.filter((todo) => isTodoOverdue(todo)).length;
-  const recurring = active.filter((todo) => Boolean(todo.is_recurring)).length;
-  const scheduled = snapshot.todos.filter((todo) => Boolean(todo.due_at)).length;
-  const nanoDos = snapshot.nanoDos;
+  const overdue = active.filter((todo) => isTodoOverdue(todo, now.getTime())).length;
+  const timeSensitive = active.filter(isTodoTimeSensitive).length;
+  const recurring = active.filter(isRecurringTodo);
+  const scheduled = active.filter((todo) => Boolean(todo.due_at)).length;
+  const nanoDos = snapshot.nanoDos.filter((item) => item.user_id.toLowerCase() === accountID.toLowerCase());
   const completedNanoDos = nanoDos.filter((nanoDo) => nanoDo.is_done).length;
-  const dueCompletions = completed.filter((todo) => todo.due_at);
-  const onTimeCompleted = dueCompletions.filter((todo) => new Date(todo.completed_at ?? 0).getTime() <= new Date(todo.due_at ?? 0).getTime()).length;
+  const dueCompletions = completed.flatMap((todo) => {
+    const date = completionDate(todo);
+    return date && todo.due_at ? [Date.parse(date) <= Date.parse(todo.due_at)] : [];
+  });
+  const onTimeCompleted = dueCompletions.filter(Boolean).length;
   const lateCompleted = dueCompletions.length - onTimeCompleted;
-  const completedLastSevenDays = completed.filter((todo) => isWithinDays(todo.completed_at, 7, now)).length;
-  const completedThisWeek = completed.filter((todo) => isWithinDays(todo.completed_at, 7, now)).length;
-  const completedThisMonth = completed.filter((todo) => isWithinDays(todo.completed_at, 30, now)).length;
+  const completedThisWeek = completed.filter((todo) => isWithinDays(completionDate(todo), 7, now)).length;
+  const completedThisMonth = completed.filter((todo) => isWithinDays(completionDate(todo), 30, now)).length;
   const staleSeven = active.filter((todo) => isOlderThan(todo, 7, now)).length;
   const staleFourteen = active.filter((todo) => isOlderThan(todo, 14, now)).length;
-  const overdueRecurring = active.filter((todo) => Boolean(todo.is_recurring) && isTodoOverdue(todo)).length;
-  const pressureScore = Math.min(100, overdue * 18 + staleSeven * 4 + active.length * 2);
+  const overdueRecurring = recurring.filter((todo) => isTodoOverdue(todo, now.getTime())).length;
+  const pressureScore = Math.min(100, overdue * 4 + timeSensitive * 3 + dueToday * 2 + active.length);
 
   return {
     active: active.length,
     completed: completed.length,
     overdue,
     dueToday,
-    dueSoon,
-    timeSensitive: active.filter(isTodoTimeSensitive).length,
-    recurring,
-    dueCoverage: snapshot.todos.length ? `${Math.round((scheduled / snapshot.todos.length) * 100)}%` : "0%",
-    completionRate: percent(completed.length, snapshot.todos.length),
+    timeSensitive,
+    recurring: recurring.length,
+    dueCoverage: `${percent(scheduled, active.length)}%`,
+    completionRate: percent(completed.length, snapshot.todos.filter((todo) => lifecycle(todo) !== "trashed").length),
     nanoCompletionRate: percent(completedNanoDos, nanoDos.length),
     createdThisWeek: snapshot.todos.filter((todo) => isWithinDays(todo.created_at, 7, now)).length,
     completedThisWeek,
     completedThisMonth,
     openNanoDos: nanoDos.filter((nanoDo) => !nanoDo.is_done).length,
-    averageNanoDos: active.length ? (nanoDos.length / active.length).toFixed(1) : "0.0",
+    averageNanoDos: active.length ? (snapshot.nanoDos.filter((item) => activeIDs.has(item.todo_id)).length / active.length).toFixed(1) : "0.0",
     oldestActive: oldestActiveLabel(active),
     topTag: topTagLabel(snapshot),
     archived: snapshot.todos.filter((todo) => todo.lifecycle_state === "archived").length,
     trashed: snapshot.todos.filter((todo) => todo.lifecycle_state === "trashed").length,
     total: snapshot.todos.length,
-    completedLastSevenDays,
-    completedDailyAverage: (completedLastSevenDays / 7).toFixed(1),
+    completedLastSevenDays: completedThisWeek,
+    completedDailyAverage: (completedThisWeek / 7).toFixed(1),
     onTimeRate: percent(onTimeCompleted, dueCompletions.length),
     onTimeCompleted,
     lateCompleted,
     noDueCompleted: completed.filter((todo) => !todo.due_at).length,
     pressureScore,
-    pressureLabel: pressureScore >= 70 ? "High" : pressureScore >= 35 ? "Moderate" : "Light",
+    pressureLabel: `${pressureScore}/100`,
     staleSeven,
     staleFourteen,
     overdueRecurring,
@@ -326,7 +353,20 @@ function StatsDetailRow({ label, value }: { label: string; value: number | strin
 }
 
 function isDoneTodo(todo: Todo) {
-  return todo.is_done || todo.lifecycle_state === "done";
+  return lifecycle(todo) === "done";
+}
+
+function lifecycle(todo: Todo) {
+  return todo.lifecycle_state ?? (todo.is_done ? "done" : "active");
+}
+
+function isRecurringTodo(todo: Todo) {
+  if (!todo.due_at || !todo.recurrence_unit || (todo.recurrence_interval ?? 0) <= 0) return false;
+  return todo.recurrence_mode === "continuous" || (todo.recurrence_mode === "finite" && (todo.recurrence_count ?? 0) > 0);
+}
+
+function completionDate(todo: Todo) {
+  return todo.completed_at ?? todo.updated_at ?? todo.created_at;
 }
 
 function percent(numerator: number, denominator: number) {
@@ -339,13 +379,17 @@ function isSameDay(left: Date, right: Date) {
 
 function isWithinDays(value: string | null, days: number, now: Date) {
   if (!value) return false;
-  const timestamp = new Date(value).getTime();
-  return timestamp >= now.getTime() - days * 24 * 60 * 60 * 1000;
+  return Date.parse(value) >= daysAgo(days, now);
 }
 
 function isOlderThan(todo: Todo, days: number, now: Date) {
   const reference = todo.updated_at ?? todo.created_at;
-  return Boolean(reference && new Date(reference).getTime() < now.getTime() - days * 24 * 60 * 60 * 1000);
+  return Boolean(reference && Date.parse(reference) < daysAgo(days, now));
+}
+
+function daysAgo(days: number, now: Date) {
+  const date = new Date(now);
+  return date.setDate(date.getDate() - days);
 }
 
 function oldestActiveLabel(todos: Todo[]) {
@@ -355,11 +399,13 @@ function oldestActiveLabel(todos: Todo[]) {
 
 function topTagLabel(snapshot: RemoteSnapshot) {
   const counts = new Map<string, number>();
+  const tags = new Map(snapshot.tags.map((tag) => [tag.id, tag.name]));
+  const keptTodos = new Set(snapshot.todos.filter((todo) => lifecycle(todo) !== "trashed").map((todo) => todo.id));
   for (const relation of snapshot.todoTags) {
-    const tag = snapshot.tags.find((item) => item.id === relation.tag_id);
-    if (tag) counts.set(tag.name, (counts.get(tag.name) ?? 0) + 1);
+    const name = tags.get(relation.tag_id);
+    if (name && keptTodos.has(relation.todo_id)) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  const top = [...counts.entries()].sort((left, right) => right[1] - left[1])[0];
+  const top = [...counts.entries()].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1))[0];
   return top ? `#${top[0]} · ${top[1]}` : "No tag activity";
 }
 
@@ -371,8 +417,9 @@ function activityDays(todos: Todo[], now: Date, count: number) {
     const dayEnd = new Date(date);
     dayEnd.setDate(dayEnd.getDate() + 1);
     const completedCount = todos.filter((todo) => {
-      if (!isDoneTodo(todo) || !todo.completed_at) return false;
-      const completedAt = new Date(todo.completed_at).getTime();
+      const completed = completionDate(todo);
+      if (!isDoneTodo(todo) || !completed) return false;
+      const completedAt = Date.parse(completed);
       return completedAt >= date.getTime() && completedAt < dayEnd.getTime();
     }).length;
     return {

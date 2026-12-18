@@ -127,6 +127,75 @@ test("Current Sync reports an unavailable task refresh without showing Synced", 
   await expect(health.getByText("Synced", { exact: true })).toHaveCount(0);
 });
 
+test("Stats uses account-owned tasks and refreshes completion records from another client", async ({ page }) => {
+  await fixture(page);
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  const foreignOwner = "c1111111-1111-4111-8111-111111111111";
+  const rows = [
+    { id: taskID, user_id: accountID, task: "Scheduled active", lifecycle_state: "active", due_at: recent, recurrence_unit: "days", recurrence_interval: 1, recurrence_mode: "continuous" },
+    { id: "own-active", user_id: accountID, task: "Unscheduled active", lifecycle_state: "active", is_recurring: true },
+    { id: "own-legacy", user_id: accountID, task: "Legacy completed", lifecycle_state: "done", updated_at: recent },
+    { id: "own-archive", user_id: accountID, task: "Archived", lifecycle_state: "archived", is_done: true },
+    { id: "own-trash", user_id: accountID, task: "Trashed", lifecycle_state: "trashed", is_done: true },
+    { id: "shared-active", user_id: foreignOwner, task: "Collaborator active", lifecycle_state: "active" },
+    { id: "shared-done", user_id: foreignOwner, task: "Collaborator done", lifecycle_state: "done", completed_at: recent },
+  ];
+  const children = [
+    { id: "active-child", todo_id: taskID, user_id: accountID, is_done: false },
+    { id: "completed-child", todo_id: "own-legacy", user_id: accountID, is_done: true },
+    { id: "collaborator-child", todo_id: taskID, user_id: foreignOwner, is_done: true },
+  ];
+  await page.route("https://web-review-test.invalid/rest/v1/nanodos?*", (route) => route.fulfill({ json: children }));
+  await page.route("https://web-review-test.invalid/rest/v1/todos?*", (route) => route.fulfill({ json: rows }));
+  await page.goto("/stats");
+  const valueFor = (selector: string, name: string) => page.locator(selector).filter({ has: page.getByText(name, { exact: true }) }).locator("strong");
+  const active = valueFor(".stats-hero-metric", "Active");
+  const done = valueFor(".stats-hero-metric", "Done");
+  await expect(active).toHaveText("2");
+  await expect(done).toHaveText("1");
+  await expect(valueFor(".stats-focus-tile", "Scheduled")).toHaveText("50%");
+  await expect(valueFor(".stats-focus-tile", "Recurring")).toHaveText("1");
+  await expect(valueFor(".stats-progress-row", "Completion Rate")).toHaveText("25%");
+  await expect(valueFor(".stats-progress-row", "NanoDo Completion")).toHaveText("50%");
+  await expect(valueFor(".stats-detail-row", "Average NanoDos")).toHaveText("1.0");
+  await expect(page.locator('.stats-activity-cell[title^="1 completed on"]')).toHaveCount(1);
+
+  Object.assign(rows[0], { lifecycle_state: "done", completed_at: recent });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(active).toHaveText("1");
+  await expect(done).toHaveText("2");
+  await expect(valueFor(".stats-focus-tile", "Scheduled")).toHaveText("0%");
+  await expect(page.locator('.stats-activity-cell[title^="2 completed on"]')).toHaveCount(1);
+});
+
+test("Stats includes task records past the first Supabase page", async ({ page }) => {
+  await fixture(page);
+  const rows = Array.from({ length: 1000 }, (_, id) => ({ id: `active-${id}`, user_id: accountID, lifecycle_state: "active" }));
+  await page.route("https://web-review-test.invalid/rest/v1/todos?*", (route) => {
+    const offset = new URL(route.request().url()).searchParams.get("offset");
+    return route.fulfill({ json: offset === "1000" ? [{ id: "done-next-page", user_id: accountID, lifecycle_state: "done" }] : rows });
+  });
+  await page.goto("/stats");
+  const metrics = page.locator(".stats-hero-metric");
+  await expect(metrics.filter({ hasText: "Active" }).locator("strong")).toHaveText("1000");
+  await expect(metrics.filter({ hasText: "Done" }).locator("strong")).toHaveText("1");
+});
+
+test("Stats refreshes a relationship change even without a Realtime event", async ({ page }) => {
+  await fixture(page);
+  const tag = { id: "stats-tag", user_id: accountID, name: "fallback-tag" };
+  let linked = false;
+  await page.route("https://web-review-test.invalid/rest/v1/tags?*", (route) => route.fulfill({ json: [tag] }));
+  await page.route("https://web-review-test.invalid/rest/v1/todo_tags?*", (route) => route.fulfill({ json: linked ? [{ todo_id: taskID, tag_id: tag.id }] : [] }));
+  await page.clock.install();
+  await page.goto("/stats");
+  const topTag = page.locator(".stats-detail-row").filter({ has: page.getByText("Top Tag", { exact: true }) }).locator("strong");
+  await expect(topTag).toHaveText("No tag activity");
+  linked = true;
+  await page.clock.fastForward(30_000);
+  await expect(topTag).toHaveText("#fallback-tag · 1");
+});
+
 test("authored brand labels have a spoken reading without changing visible branding or user text", async ({ page }) => {
   await fixture(page);
   await page.goto("/");

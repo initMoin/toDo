@@ -96,7 +96,26 @@ export async function loadEntitlements(): Promise<Entitlement[]> {
 }
 
 
-export async function loadRemoteSnapshot(): Promise<RemoteSnapshot> {
+type SnapshotPage = { data: unknown[] | null; error: unknown };
+type SnapshotQuery = PromiseLike<SnapshotPage> & {
+  range(from: number, to: number): PromiseLike<SnapshotPage>;
+};
+
+async function readSnapshotRows(query: SnapshotQuery, includeAllRows: boolean): Promise<SnapshotPage> {
+  if (!includeAllRows) return query;
+
+  const pageSize = 1000;
+  const data: unknown[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await query.range(offset, offset + pageSize - 1);
+    if (page.error) return page;
+    const rows = page.data ?? [];
+    data.push(...rows);
+    if (rows.length < pageSize) return { data, error: null };
+  }
+}
+
+export async function loadRemoteSnapshot({ includeAllRows = false } = {}): Promise<RemoteSnapshot> {
   if (!supabase) {
     throw new Error("Supabase is not configured for this local Web build.");
   }
@@ -106,22 +125,27 @@ export async function loadRemoteSnapshot(): Promise<RemoteSnapshot> {
   try {
     const [todosResult, nanoDosResult, tagsResult, todoTagsResult] =
       await Promise.all([
-        supabase
+        readSnapshotRows(supabase
           .from("todos")
           .select(TODO_COLUMNS)
           .order("sort_position", { ascending: true, nullsFirst: false })
-          .order("created_at", { ascending: false }),
-        supabase
+          .order("created_at", { ascending: false })
+          .order("id"), includeAllRows),
+        readSnapshotRows(supabase
           .from("nanodos")
           .select("id,todo_id,user_id,task,is_done,tag_id,due_at,created_at,updated_at")
-          .order("created_at", { ascending: true }),
-        supabase
+          .order("created_at", { ascending: true })
+          .order("id"), includeAllRows),
+        readSnapshotRows(supabase
           .from("tags")
           .select("id,user_id,name,is_default,created_at,updated_at")
-          .order("name", { ascending: true }),
-        supabase
+          .order("name", { ascending: true })
+          .order("id"), includeAllRows),
+        readSnapshotRows(supabase
           .from("todo_tags")
-          .select("todo_id,tag_id,created_at"),
+          .select("todo_id,tag_id,created_at")
+          .order("todo_id")
+          .order("tag_id"), includeAllRows),
       ]);
 
     const requiredResults = [

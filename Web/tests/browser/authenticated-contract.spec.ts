@@ -52,6 +52,122 @@ test.describe("authenticated Web contract", () => {
     expect(consoleErrors, "authenticated routes should not emit browser runtime errors").toEqual([]);
   });
 
+  test("Stats matches the account-owned dataset and updates after a second authenticated client completes a task", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const local = loadLocalStatus();
+    const admin = localClient(local.apiURL, local.adminKey);
+    const actors: LocalActor[] = [];
+    const collabID = randomUUID();
+    try {
+      const owner = await temporaryActor(local, admin, actors);
+      const collaborator = await temporaryActor(local, admin, actors);
+      check(await owner.client.from("collabs").insert({ id: collabID, owner_user_id: owner.id, name: "moin.shift() Stats fixture" }), "Create isolated Stats Collab");
+      check(await owner.client.rpc("send_collab_invitation", { target_collab_id: collabID, target_email: collaborator.email }), "Invite isolated Stats collaborator");
+      const invitation = await owner.client.from("collab_invitations").select("id").eq("collab_id", collabID).eq("invitee_user_id", collaborator.id).single();
+      check(invitation, "Read isolated Stats invitation");
+      check(await collaborator.client.rpc("accept_collab_invitation", { target_invitation_id: invitation.data!.id }), "Accept isolated Stats invitation");
+
+      const recent = new Date(Date.now() - 60_000).toISOString();
+      const scheduledID = randomUUID();
+      const completedID = randomUUID();
+      const archivedID = randomUUID();
+      const trashedID = randomUUID();
+      check(await owner.client.from("todos").insert([
+        { id: scheduledID, user_id: owner.id, collab_id: collabID, task: "Scheduled active", lifecycle_state: "active", is_done: false, due_at: recent, due_time_zone: "UTC", is_recurring: true, recurrence_unit: "days", recurrence_interval: 1, recurrence_mode: "continuous", recurrence_anchor_at: recent, completed_at: null, trashed_at: null },
+        { id: randomUUID(), user_id: owner.id, collab_id: null, task: "Unscheduled active", lifecycle_state: "active", is_done: false, due_at: null, due_time_zone: null, is_recurring: false, recurrence_unit: null, recurrence_interval: null, recurrence_mode: null, recurrence_anchor_at: null, completed_at: null, trashed_at: null },
+        { id: completedID, user_id: owner.id, collab_id: null, task: "Completed", lifecycle_state: "done", is_done: true, due_at: null, due_time_zone: null, is_recurring: false, recurrence_unit: null, recurrence_interval: null, recurrence_mode: null, recurrence_anchor_at: null, completed_at: recent, trashed_at: null },
+        { id: archivedID, user_id: owner.id, collab_id: null, task: "Archived", lifecycle_state: "archived", is_done: false, due_at: null, due_time_zone: null, is_recurring: false, recurrence_unit: null, recurrence_interval: null, recurrence_mode: null, recurrence_anchor_at: null, completed_at: null, trashed_at: null },
+        { id: trashedID, user_id: owner.id, collab_id: null, task: "Trashed", lifecycle_state: "trashed", is_done: false, due_at: null, due_time_zone: null, is_recurring: false, recurrence_unit: null, recurrence_interval: null, recurrence_mode: null, recurrence_anchor_at: null, completed_at: null, trashed_at: recent },
+      ]), "Create isolated owner Stats records");
+      check(await collaborator.client.from("todos").insert([
+        { id: randomUUID(), user_id: collaborator.id, collab_id: collabID, task: "Collaborator active", lifecycle_state: "active", is_done: false, completed_at: null },
+        { id: randomUUID(), user_id: collaborator.id, collab_id: collabID, task: "Collaborator done", lifecycle_state: "done", is_done: true, completed_at: recent },
+      ]), "Create isolated collaborator records");
+      check(await owner.client.from("nanodos").insert([
+        { id: randomUUID(), todo_id: scheduledID, user_id: owner.id, task: "Active child", is_done: false },
+        { id: randomUUID(), todo_id: completedID, user_id: owner.id, task: "Done child", is_done: true },
+      ]), "Create isolated owner NanoDos");
+      check(await collaborator.client.from("nanodos").insert({ id: randomUUID(), todo_id: scheduledID, user_id: collaborator.id, task: "Collaborator child", is_done: true }), "Create isolated collaborator NanoDo");
+      const tagID = randomUUID();
+      check(await owner.client.from("tags").insert({ id: tagID, user_id: owner.id, name: "stats_fixture_tag" }), "Create an isolated tag to link after the Stats view opens");
+
+      const visibleTasks = await owner.client.from("todos").select("user_id");
+      check(visibleTasks, "Verify real RLS exposes collaborator task records");
+      expect(visibleTasks.data!.filter((row) => row.user_id === collaborator.id)).toHaveLength(2);
+      await signInDisposableAccount(page, owner);
+      let statsChannelJoined = false;
+      page.on("websocket", (socket) => {
+        const joins = new Set<string>();
+        socket.on("framesent", ({ payload }) => {
+          const wire = JSON.parse(String(payload));
+          const [join, reference, topic, event] = Array.isArray(wire) ? wire : [wire.join_ref, wire.ref, wire.topic, wire.event];
+          if (event === "phx_join" && topic.startsWith("realtime:todo-web-refresh-")) joins.add(`${join}/${reference}/${topic}`);
+        });
+        socket.on("framereceived", ({ payload }) => {
+          const wire = JSON.parse(String(payload));
+          const [join, reference, topic, event, result] = Array.isArray(wire) ? wire : [wire.join_ref, wire.ref, wire.topic, wire.event, wire.payload];
+          if (event === "phx_reply" && joins.has(`${join}/${reference}/${topic}`) && result.status === "ok") statsChannelJoined = true;
+        });
+      });
+      await page.goto("/stats");
+      const value = (selector: string, name: string) => page.locator(selector).filter({ has: page.getByText(name, { exact: true }) }).locator("strong");
+      const active = value(".stats-hero-metric", "Active");
+      const done = value(".stats-hero-metric", "Done");
+      await expect(active).toHaveText("2");
+      await expect(done).toHaveText("1");
+      await expect(value(".stats-focus-tile", "Scheduled")).toHaveText("50%");
+      await expect(value(".stats-focus-tile", "Recurring")).toHaveText("1");
+      await expect(value(".stats-progress-row", "Completion Rate")).toHaveText("25%");
+      await expect(value(".stats-detail-row", "Top Tag")).toHaveText("No tag activity");
+      await expect(value(".stats-progress-row", "NanoDo Completion")).toHaveText("50%");
+      await expect(value(".stats-detail-row", "Average NanoDos")).toHaveText("1.0");
+      await expect(page.locator('.stats-activity-cell[title^="1 completed on"]')).toHaveCount(1);
+
+      await expect.poll(() => statsChannelJoined, { timeout: 20_000 }).toBe(true);
+      check(await owner.client.from("todos").update({ lifecycle_state: "done", is_done: true, completed_at: recent }).eq("id", scheduledID).eq("user_id", owner.id), "Complete via independent authenticated client");
+      await expect(active).toHaveText("1", { timeout: 20_000 });
+      await expect(done).toHaveText("2");
+      await expect(value(".stats-focus-tile", "Scheduled")).toHaveText("0%");
+      await expect(value(".stats-progress-row", "Completion Rate")).toHaveText("50%");
+      await expect(page.locator('.stats-activity-cell[title^="2 completed on"]')).toHaveCount(1);
+
+      await context.setOffline(true);
+      check(await owner.client.from("todos").update({ lifecycle_state: "active", is_done: false, completed_at: null }).eq("id", scheduledID).eq("user_id", owner.id), "Reopen via independent authenticated client while Web is offline");
+      await context.setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(active).toHaveText("2", { timeout: 20_000 });
+      await expect(done).toHaveText("1");
+      await expect(value(".stats-focus-tile", "Scheduled")).toHaveText("50%");
+      check(await owner.client.from("todo_tags").insert({ todo_id: scheduledID, tag_id: tagID }), "Link the tag via the independent authenticated client");
+      await expect(value(".stats-detail-row", "Top Tag")).toHaveText("#stats_fixture_tag · 1", { timeout: 45_000 });
+
+      await context.setOffline(true);
+      for (let batch = 0; batch < 2; batch++) {
+        const extra = Array.from({ length: 500 }, (_, index) => ({
+          id: randomUUID(), user_id: owner.id, task: `moin.shift() Stats pagination fixture ${batch * 500 + index}`,
+          lifecycle_state: "active", is_done: false,
+        }));
+        check(await owner.client.from("todos").insert(extra), "Seed isolated records beyond the server page limit");
+      }
+      await context.setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(active).toHaveText("1002", { timeout: 25_000 });
+      await expect(done).toHaveText("1");
+      await expect(value(".stats-detail-row", "Total toDōs")).toHaveText("1005");
+    } finally {
+      await context.setOffline(false).catch(() => {});
+      for (const actor of actors) {
+        check(await admin.from("todos").delete().eq("user_id", actor.id), "Clean isolated Stats records");
+        check(await admin.from("tags").delete().eq("user_id", actor.id), "Clean isolated Stats tags");
+      }
+      if (actors[0]) check(await admin.from("collabs").delete().eq("id", collabID).eq("owner_user_id", actors[0].id), "Clean isolated Stats Collab");
+      for (const actor of actors) {
+        await actor.client.auth.signOut({ scope: "local" });
+        check(await admin.auth.admin.deleteUser(actor.id), "Clean isolated Stats identity");
+      }
+    }
+  });
+
   test("downloads a protected account export after recent MFA", async ({ page }) => {
     await signInDisposableAccount(page);
     await page.goto("/settings/data");

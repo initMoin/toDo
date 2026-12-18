@@ -29,7 +29,10 @@ export function beginTaskSyncCheck() {
   };
 }
 
-export function subscribeToWebRefresh(onRefresh: () => void): () => void {
+export function subscribeToWebRefresh(
+  onRefresh: () => void,
+  tables = ["todos", "nanodos", "tags", "todo_tags", "collabs", "collab_users"],
+): () => void {
   if (typeof window === "undefined") return () => {};
 
   let refreshTimer: number | null = null;
@@ -51,17 +54,13 @@ export function subscribeToWebRefresh(onRefresh: () => void): () => void {
   document.addEventListener("visibilitychange", refreshWhenActive);
   window.addEventListener("pageshow", refreshWhenActive);
 
-  const realtimeChannel = supabase
-    ? supabase
-      .channel(`todo-web-refresh-${Math.random().toString(36).slice(2)}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "todos" }, queueRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "nanodos" }, queueRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "tags" }, queueRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "todo_tags" }, queueRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "collabs" }, queueRefresh)
-      .on("postgres_changes", { event: "*", schema: "public", table: "collab_users" }, queueRefresh)
-      .subscribe()
-    : null;
+  const realtimeChannel = supabase?.channel(`todo-web-refresh-${Math.random().toString(36).slice(2)}`);
+  if (realtimeChannel) {
+    for (const table of tables) {
+      realtimeChannel.on("postgres_changes", { event: "*", schema: "public", table }, queueRefresh);
+    }
+    realtimeChannel.subscribe();
+  }
 
   return () => {
     window.removeEventListener("focus", refreshWhenActive);
